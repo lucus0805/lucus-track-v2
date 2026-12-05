@@ -712,6 +712,11 @@ local function respectTradeCooldown()
 end
 
 local function startHopFarm()
+	-- The configured receiver is deposit-only; never launch the farm loader here.
+	if isReceiver then
+		log("receiver role — farm start blocked")
+		return false
+	end
 	local url = tostring(apiConfig.FarmUrl or "https://no1roblox.com/kl/shop/kl_hop_farm.lua")
 	log("→ hop farm")
 	notifyApi("farm_start", "tradable empty")
@@ -735,6 +740,11 @@ local function releaseTradeHopPause()
 end
 
 local function finishSenderToFarm(reason)
+	-- Only item-giving accounts may transition back to farming.
+	if isReceiver then
+		log("receiver role — sender completion ignored")
+		return false
+	end
 	releaseTradeHopPause()
 	getgenv().klHubDeposit = false
 	if apiConfig.NotifySenderDone ~= false then
@@ -1186,7 +1196,7 @@ else
 	if not hasTradableWork() then
 		finishSenderToFarm("no tradable at start")
 	elseif finCount() < 1 then
-		log("Sea King's Fin 없음 — 팜만")
+		log("Sea King's Fin 없음 — 거래하지 않고 파밍 대기")
 		getgenv().klTradeRunning = false
 	elseif not harvestCoordBase() then
 		log("harvest coord 없음 — fin 슬롯 생략 (전원 전송)")
@@ -1202,7 +1212,7 @@ else
 			log("sender error " .. tostring(err))
 		end
 	else
-		log("fin 슬롯 대기 종료 — 팜 계속 (fin=" .. tostring(finCount()) .. ")")
+		log("fin 슬롯 대기 종료 — 아직 전송하지 못함 (fin=" .. tostring(finCount()) .. ")")
 		getgenv().klTradeRunning = false
 	end
 end
