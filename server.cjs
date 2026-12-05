@@ -1042,7 +1042,7 @@ async function update() {
     document.getElementById("connection").textContent = "연결됨";
     document.getElementById("online").textContent = data.online;
     document.getElementById("total").textContent = data.total;
-    document.getElementById("offline").textContent = data.total - data.online;
+    // Offline account count is rendered in the account section from data.accounts.
 
     document.getElementById("updated").textContent =
       new Date(data.updated).toLocaleTimeString("ko-KR");
