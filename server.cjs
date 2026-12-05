@@ -1,16 +1,12 @@
-
 const express = require("express");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// JSON 요청 처리
 app.use(express.json({ limit: "1mb" }));
 
-// 계정 데이터 저장소
 const accounts = new Map();
 
-// 서버 상태 확인
 app.get("/healthz", (req, res) => {
   res.status(200).json({
     status: "ok",
@@ -18,7 +14,6 @@ app.get("/healthz", (req, res) => {
   });
 });
 
-// 계정 정보 수신
 app.post("/api/track2/report", (req, res) => {
   try {
     const data = req.body;
@@ -47,11 +42,7 @@ app.post("/api/track2/report", (req, res) => {
       last_seen: Date.now()
     });
 
-    console.log(
-      "[TRACK V2] Received:",
-      data.player,
-      userId
-    );
+    console.log("[TRACK V2] Received:", data.player, userId);
 
     return res.status(200).json({
       success: true,
@@ -68,7 +59,6 @@ app.post("/api/track2/report", (req, res) => {
   }
 });
 
-// 계정 목록 조회
 app.get("/api/track2/accounts", (req, res) => {
   const now = Date.now();
 
@@ -84,10 +74,8 @@ app.get("/api/track2/accounts", (req, res) => {
   });
 });
 
-// 대시보드
 app.get("/", (req, res) => {
-  res.send(`
-<!DOCTYPE html>
+  res.send(`<!DOCTYPE html>
 <html lang="ko">
 <head>
 <meta charset="UTF-8">
@@ -103,11 +91,7 @@ body {
 }
 h1 { margin-bottom: 8px; }
 .sub { color: #999; margin-bottom: 25px; }
-.stats {
-  display: flex;
-  gap: 15px;
-  flex-wrap: wrap;
-}
+.stats { display: flex; gap: 15px; flex-wrap: wrap; }
 .card {
   background: #1c1e27;
   border: 1px solid #30323c;
@@ -115,11 +99,7 @@ h1 { margin-bottom: 8px; }
   padding: 20px;
   min-width: 150px;
 }
-.number {
-  font-size: 28px;
-  font-weight: bold;
-  margin-top: 10px;
-}
+.number { font-size: 28px; font-weight: bold; margin-top: 10px; }
 .accounts {
   margin-top: 25px;
   display: grid;
@@ -134,7 +114,6 @@ h1 { margin-bottom: 8px; }
 }
 .online { color: #55dc91; }
 .offline { color: #ff7777; }
-small { color: #999; }
 </style>
 </head>
 <body>
@@ -153,9 +132,7 @@ small { color: #999; }
 </div>
 
 <h2>Connected Accounts</h2>
-<div class="accounts" id="accounts">
-  Loading...
-</div>
+<div class="accounts" id="accounts">Loading...</div>
 
 <script>
 async function update() {
@@ -163,9 +140,7 @@ async function update() {
     const response = await fetch("/api/track2/accounts");
     const data = await response.json();
 
-    document.getElementById("total").textContent =
-      data.total;
-
+    document.getElementById("total").textContent = data.total;
     document.getElementById("online").textContent =
       data.accounts.filter(a => a.online).length;
 
@@ -176,37 +151,33 @@ async function update() {
       return;
     }
 
-    container.innerHTML = data.accounts.map(a => {
-      const safe = value => String(value ?? "")
-        .replace(/[&<>"']/g, c => ({
-          "&":"&amp;",
-          "<":"&lt;",
-          ">":"&gt;",
-          '"':"&quot;",
-          "'":"&#39;"
-        })[c]);
+    const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    })[c]);
 
-      return `
-        <div class="account">
-          <h3>${safe(a.player)}</h3>
-          <div class="${a.online ? "online" : "offline"}">
-            ${a.online ? "● Online" : "● Offline"}
-          </div>
-          <p>Device: ${safe(a.device)}</p>
-          <p>User ID: ${safe(a.user_id)}</p>
-          <p>Sea: ${safe(a.sea)}</p>
-          <p>Level: ${safe(a.level)}</p>
-          <p>Gems: ${safe(a.gem)}</p>
-          <p>Beli: ${safe(a.beli)}</p>
-          <p>Fruits: ${Object.keys(a.fruits || {}).length}</p>
-          <p>Materials: ${Object.keys(a.materials || {}).length}</p>
-        </div>
-      `;
-    }).join("");
+    container.innerHTML = data.accounts.map(a =>
+      '<div class="account">' +
+        '<h3>' + safe(a.player) + '</h3>' +
+        '<div class="' + (a.online ? "online" : "offline") + '">' +
+          (a.online ? "● Online" : "● Offline") +
+        '</div>' +
+        '<p>Device: ' + safe(a.device) + '</p>' +
+        '<p>User ID: ' + safe(a.user_id) + '</p>' +
+        '<p>Sea: ' + safe(a.sea) + '</p>' +
+        '<p>Level: ' + safe(a.level) + '</p>' +
+        '<p>Gems: ' + safe(a.gem) + '</p>' +
+        '<p>Beli: ' + safe(a.beli) + '</p>' +
+        '<p>Fruits: ' + Object.keys(a.fruits || {}).length + '</p>' +
+        '<p>Materials: ' + Object.keys(a.materials || {}).length + '</p>' +
+      '</div>'
+    ).join("");
 
   } catch (error) {
-    document.getElementById("accounts").textContent =
-      "Connection error";
+    document.getElementById("accounts").textContent = "Connection error";
   }
 }
 
@@ -214,8 +185,7 @@ update();
 setInterval(update, 5000);
 </script>
 </body>
-</html>
-  `);
+</html>`);
 });
 
 app.listen(PORT, "0.0.0.0", () => {
