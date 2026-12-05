@@ -899,6 +899,9 @@ button:hover {
     <button class="tab-button" data-status="online">온라인 <b id="onlineCount">0</b></button>
     <button class="tab-button" data-status="offline">오프라인 <b id="offlineCount">0</b></button>
   </div>
+  <div class="account-tabs" id="deviceTabs">
+    <button class="tab-button active" data-device="all">전체 디바이스</button>
+  </div>
   <div class="account-list" id="accountList"><div class="empty">계정 수집 중...</div></div>
 </section>
 
@@ -911,6 +914,7 @@ let latest = [];
 let selected = new Set();
 let expanded = new Set();
 let activeStatus = "all";
+let activeDevice = "all";
 let lastDashboard = null;
 
 const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -1001,15 +1005,31 @@ function renderAccounts() {
   const query = document.getElementById("search").value.trim().toLowerCase();
   const matchesQuery = account => [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase().includes(query);
   const searched = latest.filter(matchesQuery);
-  const onlineCount = searched.filter(a => a.online).length;
-  const offlineCount = searched.length - onlineCount;
-  document.getElementById("allCount").textContent = searched.length;
+  const devices = [...new Set(latest.map(account => String(account.device || "unknown")))].sort((a, b) => a.localeCompare(b));
+  if (activeDevice !== "all" && !devices.includes(activeDevice)) activeDevice = "all";
+
+  const deviceTabs = document.getElementById("deviceTabs");
+  const deviceButtons = [{ value: "all", label: "전체 디바이스", count: searched.length }].concat(
+    devices.map((device, index) => ({
+      value: device,
+      label: "farm" + (index + 1),
+      count: searched.filter(account => String(account.device || "unknown") === device).length
+    }))
+  );
+  deviceTabs.innerHTML = deviceButtons.map(item =>
+    '<button class="tab-button ' + (activeDevice === item.value ? 'active' : '') + '" data-device="' + safe(item.value) + '">' +
+    safe(item.label) + ' <b>' + item.count + '</b></button>'
+  ).join("");
+
+  let deviceFiltered = activeDevice === "all" ? searched : searched.filter(account => String(account.device || "unknown") === activeDevice);
+  const onlineCount = deviceFiltered.filter(a => a.online).length;
+  const offlineCount = deviceFiltered.length - onlineCount;
+  document.getElementById("allCount").textContent = deviceFiltered.length;
   document.getElementById("onlineCount").textContent = onlineCount;
   document.getElementById("offlineCount").textContent = offlineCount;
-
   document.querySelectorAll("[data-status]").forEach(btn => btn.classList.toggle("active", btn.dataset.status === activeStatus));
 
-  let visible = searched;
+  let visible = deviceFiltered;
   if (activeStatus === "online") visible = visible.filter(a => a.online);
   if (activeStatus === "offline") visible = visible.filter(a => !a.online);
   const list = document.getElementById("accountList");
@@ -1124,6 +1144,13 @@ document.getElementById("statusTabs").addEventListener("click", event => {
   renderAccounts();
 });
 
+document.getElementById("deviceTabs").addEventListener("click", event => {
+  const button = event.target.closest("[data-device]");
+  if (!button) return;
+  activeDevice = button.dataset.device;
+  renderAccounts();
+});
+
 function getVisibleAccounts() {
   const query = document.getElementById("search").value.trim().toLowerCase();
 
@@ -1139,8 +1166,9 @@ function getVisibleAccounts() {
     const statusMatch =
       activeStatus === "all" ||
       (activeStatus === "online" ? account.online : !account.online);
+    const deviceMatch = activeDevice === "all" || String(account.device || "unknown") === activeDevice;
 
-    return text.includes(query) && statusMatch;
+    return text.includes(query) && statusMatch && deviceMatch;
   });
 }
 
