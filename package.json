@@ -1,0 +1,13 @@
+
+{
+  "name": "lucus-track-v2",
+  "version": "1.0.0",
+  "private": true,
+  "main": "server.cjs",
+  "scripts": {
+    "start": "node server.cjs"
+  },
+  "dependencies": {
+    "express": "^5.1.0"
+  }
+}
