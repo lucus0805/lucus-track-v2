@@ -7,6 +7,7 @@ app.use(express.json({ limit: "1mb" }));
 
 const accounts = new Map();
 const trades = [];
+
 const HISTORY_MS = 6 * 60 * 60 * 1000;
 const OFFLINE_DELETE_MS = 6 * 60 * 60 * 1000;
 
@@ -22,14 +23,23 @@ function num(v) {
 }
 
 function cleanObject(obj) {
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return {};
+  }
+
   const out = {};
-  for (const [k, v] of Object.entries(obj)) out[String(k)] = num(v);
+
+  for (const [key, value] of Object.entries(obj)) {
+    out[String(key)] = num(value);
+  }
+
   return out;
 }
 
-function normalize(s) {
-  return String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
+function normalize(value) {
+  return String(value)
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
 }
 
 function addPositiveDiff(target, oldObj, newObj) {
@@ -40,7 +50,10 @@ function addPositiveDiff(target, oldObj, newObj) {
 
   for (const key of keys) {
     const diff = num(newObj?.[key]) - num(oldObj?.[key]);
-    if (diff > 0) target[key] = num(target[key]) + diff;
+
+    if (diff > 0) {
+      target[key] = num(target[key]) + diff;
+    }
   }
 }
 
@@ -54,31 +67,43 @@ function prune() {
     }
 
     account.history = account.history.filter(
-      h => now - h.time <= HISTORY_MS
+      entry => now - entry.time <= HISTORY_MS
     );
   }
 
-  while (trades.length > 30) trades.pop();
+  while (trades.length > 30) {
+    trades.pop();
+  }
 
   for (let i = trades.length - 1; i >= 0; i--) {
-    if (now - trades[i].time > HISTORY_MS) trades.splice(i, 1);
+    if (now - trades[i].time > HISTORY_MS) {
+      trades.splice(i, 1);
+    }
   }
 }
 
 function allInventory(account) {
-  return { ...account.materials, ...account.fruits };
+  return {
+    ...account.materials,
+    ...account.fruits
+  };
 }
 
-function trackedAmount(accountsList, type) {
+function trackedAmount(accountList, type) {
   const aliases = TRACKED[type].map(normalize);
   let total = 0;
 
-  for (const a of accountsList) {
-    const inventory = allInventory(a);
+  for (const account of accountList) {
+    const inventory = allInventory(account);
 
     for (const [name, amount] of Object.entries(inventory)) {
-      const n = normalize(name);
-      if (aliases.some(alias => n.includes(alias) || alias.includes(n))) {
+      const normalized = normalize(name);
+
+      if (
+        aliases.some(alias =>
+          normalized.includes(alias) || alias.includes(normalized)
+        )
+      ) {
         total += num(amount);
       }
     }
@@ -87,19 +112,27 @@ function trackedAmount(accountsList, type) {
   return total;
 }
 
-function trackedGains(accountsList, type, since) {
+function trackedGains(accountList, type, since) {
   const aliases = TRACKED[type].map(normalize);
   let total = 0;
 
-  for (const a of accountsList) {
-    for (const h of a.history) {
-      if (h.time < since) continue;
+  for (const account of accountList) {
+    for (const entry of account.history) {
+      if (entry.time < since) continue;
 
-      const inventory = { ...h.materials, ...h.fruits };
+      const inventory = {
+        ...entry.materials,
+        ...entry.fruits
+      };
 
       for (const [name, amount] of Object.entries(inventory)) {
-        const n = normalize(name);
-        if (aliases.some(alias => n.includes(alias) || alias.includes(n))) {
+        const normalized = normalize(name);
+
+        if (
+          aliases.some(alias =>
+            normalized.includes(alias) || alias.includes(normalized)
+          )
+        ) {
           total += num(amount);
         }
       }
@@ -109,7 +142,7 @@ function trackedGains(accountsList, type, since) {
   return total;
 }
 
-function hourlyChart(accountsList, type) {
+function hourlyChart(accountList, type) {
   const now = Date.now();
   const aliases = TRACKED[type].map(normalize);
   const points = [];
@@ -117,17 +150,26 @@ function hourlyChart(accountsList, type) {
   for (let i = 5; i >= 0; i--) {
     const start = now - (i + 1) * 60 * 60 * 1000;
     const end = now - i * 60 * 60 * 1000;
+
     let total = 0;
 
-    for (const a of accountsList) {
-      for (const h of a.history) {
-        if (h.time < start || h.time >= end) continue;
+    for (const account of accountList) {
+      for (const entry of account.history) {
+        if (entry.time < start || entry.time >= end) continue;
 
-        const inventory = { ...h.materials, ...h.fruits };
+        const inventory = {
+          ...entry.materials,
+          ...entry.fruits
+        };
 
         for (const [name, amount] of Object.entries(inventory)) {
-          const n = normalize(name);
-          if (aliases.some(alias => n.includes(alias) || alias.includes(n))) {
+          const normalized = normalize(name);
+
+          if (
+            aliases.some(alias =>
+              normalized.includes(alias) || alias.includes(normalized)
+            )
+          ) {
             total += num(amount);
           }
         }
@@ -146,25 +188,34 @@ function hourlyChart(accountsList, type) {
   return points;
 }
 
+// 서버 상태 확인
 app.get("/healthz", (req, res) => {
-  res.json({ status: "ok", service: "Lucus Track V2" });
+  res.json({
+    status: "ok",
+    service: "Lucus Track V2"
+  });
 });
 
+// 계정 데이터 수신
 app.post("/api/track2/report", (req, res) => {
   try {
-    const d = req.body;
+    const data = req.body;
 
-    if (!d || !d.user_id || !d.player) {
-      return res.status(400).json({ success: false });
+    if (!data || !data.user_id || !data.player) {
+      return res.status(400).json({
+        success: false,
+        error: "Invalid account data"
+      });
     }
 
-    const userId = String(d.user_id);
-    const device = String(d.device || "unknown");
+    const userId = String(data.user_id);
+    const device = String(data.device || "unknown");
     const key = device + ":" + userId;
     const now = Date.now();
 
-    const materials = cleanObject(d.materials);
-    const fruits = cleanObject(d.fruits);
+    const materials = cleanObject(data.materials);
+    const fruits = cleanObject(data.fruits);
+
     const previous = accounts.get(key);
 
     const historyEntry = {
@@ -180,25 +231,41 @@ app.post("/api/track2/report", (req, res) => {
     if (previous) {
       history = previous.history;
 
-      historyEntry.gem = Math.max(0, num(d.gem) - previous.gem);
-      historyEntry.beli = Math.max(0, num(d.beli) - previous.beli);
+      historyEntry.gem = Math.max(
+        0,
+        num(data.gem) - previous.gem
+      );
 
-      addPositiveDiff(historyEntry.materials, previous.materials, materials);
-      addPositiveDiff(historyEntry.fruits, previous.fruits, fruits);
+      historyEntry.beli = Math.max(
+        0,
+        num(data.beli) - previous.beli
+      );
+
+      addPositiveDiff(
+        historyEntry.materials,
+        previous.materials,
+        materials
+      );
+
+      addPositiveDiff(
+        historyEntry.fruits,
+        previous.fruits,
+        fruits
+      );
 
       history.push(historyEntry);
     }
 
     accounts.set(key, {
       device,
-      player: String(d.player),
+      player: String(data.player),
       user_id: userId,
-      sea: num(d.sea),
-      place_id: num(d.place_id),
-      job: String(d.job || ""),
-      level: num(d.level),
-      gem: num(d.gem),
-      beli: num(d.beli),
+      sea: num(data.sea),
+      place_id: num(data.place_id),
+      job: String(data.job || ""),
+      level: num(data.level),
+      gem: num(data.gem),
+      beli: num(data.beli),
       materials,
       fruits,
       history,
@@ -207,42 +274,60 @@ app.post("/api/track2/report", (req, res) => {
 
     prune();
 
-    res.json({ success: true, message: "Account updated" });
+    console.log("[TRACK V2] Received:", data.player, userId);
+
+    res.json({
+      success: true,
+      message: "Account updated"
+    });
+
   } catch (error) {
-    console.error(error);
-    res.status(500).json({ success: false });
+    console.error("[TRACK V2] Error:", error);
+
+    res.status(500).json({
+      success: false,
+      error: "Internal server error"
+    });
   }
 });
 
-// 거래 스크립트 연동용 API
+// 거래 기록 수신용 API
 app.post("/api/track2/trade", (req, res) => {
-  const d = req.body || {};
+  const data = req.body || {};
 
-  if (!d.from || !d.to || !d.items) {
-    return res.status(400).json({ success: false });
+  if (!data.from || !data.to || !data.items) {
+    return res.status(400).json({
+      success: false,
+      error: "Invalid trade data"
+    });
   }
 
   trades.unshift({
-    from: String(d.from),
-    to: String(d.to),
-    items: String(d.items),
+    from: String(data.from),
+    to: String(data.to),
+    items: String(data.items),
     time: Date.now()
   });
 
-  while (trades.length > 30) trades.pop();
+  while (trades.length > 30) {
+    trades.pop();
+  }
 
-  res.json({ success: true });
+  res.json({
+    success: true
+  });
 });
 
+// 계정 목록
 app.get("/api/track2/accounts", (req, res) => {
   prune();
 
   const now = Date.now();
 
-  const result = Array.from(accounts.values()).map(a => ({
-    ...a,
+  const result = Array.from(accounts.values()).map(account => ({
+    ...account,
     history: undefined,
-    online: now - a.last_seen < 35000
+    online: now - account.last_seen < 35000
   }));
 
   res.json({
@@ -252,48 +337,65 @@ app.get("/api/track2/accounts", (req, res) => {
   });
 });
 
+// 대시보드 데이터
 app.get("/api/track2/dashboard", (req, res) => {
   prune();
 
-  const list = Array.from(accounts.values());
+  const accountList = Array.from(accounts.values());
   const now = Date.now();
 
   const summary = {};
 
   for (const type of Object.keys(TRACKED)) {
     summary[type] = {
-      total: trackedAmount(list, type),
-      hourly: trackedGains(list, type, now - 60 * 60 * 1000),
-      chart: hourlyChart(list, type)
+      total: trackedAmount(accountList, type),
+      hourly: trackedGains(
+        accountList,
+        type,
+        now - 60 * 60 * 1000
+      ),
+      chart: hourlyChart(accountList, type)
     };
   }
 
   res.json({
     success: true,
-    total: list.length,
-    online: list.filter(a => now - a.last_seen < 35000).length,
+    total: accountList.length,
+    online: accountList.filter(
+      account => now - account.last_seen < 35000
+    ).length,
     updated: now,
     summary,
-    accounts: list.map(a => ({
-      ...a,
+    accounts: accountList.map(account => ({
+      ...account,
       history: undefined,
-      online: now - a.last_seen < 35000
+      online: now - account.last_seen < 35000
     })),
     trades: trades.slice(0, 30)
   });
 });
 
+// 계정 삭제
 app.post("/api/track2/accounts/delete", (req, res) => {
-  const keys = Array.isArray(req.body?.keys) ? req.body.keys : [];
+  const keys = Array.isArray(req.body?.keys)
+    ? req.body.keys
+    : [];
+
   let deleted = 0;
 
   for (const key of keys) {
-    if (accounts.delete(String(key))) deleted++;
+    if (accounts.delete(String(key))) {
+      deleted++;
+    }
   }
 
-  res.json({ success: true, deleted });
+  res.json({
+    success: true,
+    deleted
+  });
 });
 
+// 대시보드
 app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
 <html lang="ko">
@@ -301,291 +403,785 @@ app.get("/", (req, res) => {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KL Farm Tracker V2</title>
+
 <style>
-*{box-sizing:border-box}
-body{margin:0;background:#0b0e14;color:#dce4f2;font-family:Arial,sans-serif;font-size:12px}
-main{max-width:1200px;margin:auto;padding:18px 22px 35px}
-header{display:flex;justify-content:space-between;align-items:center;gap:15px;border-bottom:1px solid #202a39;padding-bottom:14px}
-h1{font-size:15px;margin:0 0 7px}
-.status{font-size:10px;color:#91a0b5}
-.dot{color:#39d99a}
-input{background:#111722;border:1px solid #263449;color:#fff;padding:7px 10px;border-radius:7px;outline:none}
-#search{width:175px;font-size:10px}
-.summary{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:12px 0}
-.stat{background:linear-gradient(145deg,#171f2c,#111722);border:1px solid #263449;border-radius:9px;padding:11px;border-left:2px solid var(--c)}
-.stat small{font-size:8px;letter-spacing:1px;color:#91a0b5;font-weight:bold}
-.stat strong{display:block;font-size:17px;margin:5px 0 2px}
-.stat span{font-size:8px;color:#75849b}
-.panel{background:#111722;border:1px solid #263449;border-radius:10px;padding:12px;margin-bottom:11px}
-.panel h2{font-size:12px;margin:0 0 5px}
-.desc{font-size:9px;color:#8291a7;margin-bottom:10px}
-.charts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
-.chart{height:128px;background:#0e141e;border:1px solid #263449;border-radius:8px;padding:10px}
-.chart-head{display:flex;justify-content:space-between;font-size:9px;font-weight:bold;color:#a6b5ca}
-.chart-head b{color:#35d99a}
-canvas{width:100%;height:88px;display:block}
-.trade-list{max-height:228px;overflow:auto}
-.trade{display:grid;grid-template-columns:90px 1fr 120px;gap:10px;align-items:center;background:#0d131d;border:1px solid #202c3c;border-radius:6px;padding:10px;margin-bottom:5px;font-size:9px}
-.trade .time{color:#91a9ca}
-.trade .items{color:#67baff}
-.trade .to{text-align:right;color:#d6e3f8}
-.toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
-.pill{border:1px solid #38516e;border-radius:20px;padding:5px 10px;font-size:9px;color:#c5d5ea}
-button{background:#151e2b;border:1px solid #33465f;color:#dce4f2;padding:6px 9px;border-radius:6px;cursor:pointer;font-size:10px}
-button:hover{background:#223149}
-.account-list{margin-top:12px}
-.account{border:1px solid #27374b;background:#0d131d;border-radius:7px;padding:11px;margin-bottom:7px}
-.account-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.account-top strong{font-size:12px}
-.green{color:#39d99a}.red{color:#ff7777}
-.account-meta{color:#8d9cb1;font-size:9px;margin-top:7px;display:flex;gap:14px;flex-wrap:wrap}
-.account-details{margin-top:10px;border-top:1px solid #263449;padding-top:9px;display:grid;grid-template-columns:1fr 1fr;gap:10px}
-.account-details h4{font-size:10px;margin:0 0 7px;color:#9db0c9}
-.inventory{max-height:180px;overflow:auto}
-.inv-row{display:flex;justify-content:space-between;border-bottom:1px solid #202c3c;padding:5px 2px;font-size:9px}
-.empty{text-align:center;color:#7d8ca2;padding:22px;font-size:10px}
-@media(max-width:650px){main{padding:12px}.summary{grid-template-columns:1fr 1fr}.charts{grid-template-columns:1fr}.trade{grid-template-columns:65px 1fr}.trade .to{grid-column:2;text-align:left}.account-details{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}#search{width:100%}}
+* {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: #0b0e14;
+  color: #dce4f2;
+  font-family: "Malgun Gothic", "Apple SD Gothic Neo",
+    "Noto Sans KR", Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+main {
+  width: 100%;
+  max-width: 1500px;
+  margin: auto;
+  padding: 24px 28px 40px;
+}
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 18px;
+  border-bottom: 1px solid #202a39;
+  padding-bottom: 17px;
+}
+
+h1 {
+  font-size: 22px;
+  margin: 0 0 7px;
+  font-weight: 700;
+}
+
+.status {
+  font-size: 13px;
+  color: #91a0b5;
+}
+
+.dot {
+  color: #39d99a;
+}
+
+input {
+  background: #111722;
+  border: 1px solid #263449;
+  color: #fff;
+  padding: 10px 12px;
+  border-radius: 7px;
+  outline: none;
+  font-family: inherit;
+}
+
+#search {
+  width: 260px;
+  font-size: 13px;
+}
+
+#search:focus {
+  border-color: #4d83b8;
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 16px 0;
+}
+
+.stat {
+  background: linear-gradient(145deg, #171f2c, #111722);
+  border: 1px solid #263449;
+  border-radius: 10px;
+  padding: 16px;
+  border-left: 3px solid var(--c);
+}
+
+.stat small {
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: #91a0b5;
+  font-weight: bold;
+}
+
+.stat strong {
+  display: block;
+  font-size: 25px;
+  margin: 6px 0 2px;
+}
+
+.stat span {
+  font-size: 12px;
+  color: #75849b;
+}
+
+.panel {
+  background: #111722;
+  border: 1px solid #263449;
+  border-radius: 11px;
+  padding: 18px;
+  margin-bottom: 16px;
+}
+
+.panel h2 {
+  font-size: 16px;
+  margin: 0 0 5px;
+}
+
+.desc {
+  font-size: 12px;
+  color: #8291a7;
+  margin-bottom: 12px;
+}
+
+.charts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.chart {
+  height: 165px;
+  background: #0e141e;
+  border: 1px solid #263449;
+  border-radius: 9px;
+  padding: 14px;
+}
+
+.chart-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: bold;
+  color: #a6b5ca;
+}
+
+.chart-head b {
+  color: #35d99a;
+  font-size: 14px;
+}
+
+canvas {
+  width: 100%;
+  height: 120px;
+  display: block;
+}
+
+.trade-list {
+  max-height: 320px;
+  overflow-y: auto;
+  padding-right: 3px;
+}
+
+.trade {
+  display: grid;
+  grid-template-columns: 100px 1fr 140px;
+  gap: 12px;
+  align-items: center;
+  background: #0d131d;
+  border: 1px solid #202c3c;
+  border-radius: 7px;
+  padding: 14px;
+  margin-bottom: 6px;
+  min-height: 65px;
+  font-size: 12px;
+}
+
+.trade .time {
+  color: #91a9ca;
+}
+
+.trade .items {
+  color: #67baff;
+}
+
+.trade .to {
+  text-align: right;
+  color: #d6e3f8;
+  font-weight: bold;
+}
+
+.toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pill {
+  border: 1px solid #38516e;
+  border-radius: 20px;
+  padding: 7px 12px;
+  font-size: 11px;
+  color: #c5d5ea;
+}
+
+button {
+  background: #151e2b;
+  border: 1px solid #33465f;
+  color: #dce4f2;
+  padding: 9px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+button:hover {
+  background: #223149;
+}
+
+.account-list {
+  margin-top: 14px;
+}
+
+.account {
+  border: 1px solid #27374b;
+  background: #0d131d;
+  border-radius: 8px;
+  padding: 15px;
+  margin-bottom: 8px;
+}
+
+.account-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.account-top strong {
+  font-size: 15px;
+}
+
+.account-top input {
+  accent-color: #39d99a;
+  width: 16px;
+  height: 16px;
+}
+
+.green {
+  color: #39d99a;
+}
+
+.red {
+  color: #ff7777;
+}
+
+.account-meta {
+  color: #8d9cb1;
+  font-size: 12px;
+  margin-top: 9px;
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.account-details {
+  margin-top: 12px;
+  border-top: 1px solid #263449;
+  padding-top: 12px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+}
+
+.account-details h4 {
+  font-size: 13px;
+  margin: 0 0 8px;
+  color: #9db0c9;
+}
+
+.inventory {
+  max-height: 220px;
+  overflow: auto;
+}
+
+.inv-row {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid #202c3c;
+  padding: 7px 3px;
+  font-size: 12px;
+}
+
+.empty {
+  text-align: center;
+  color: #7d8ca2;
+  padding: 26px;
+  font-size: 13px;
+}
+
+@media (max-width: 800px) {
+  main {
+    padding: 18px;
+  }
+
+  .summary {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 650px) {
+  main {
+    padding: 12px;
+  }
+
+  header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  #search {
+    width: 100%;
+  }
+
+  .charts {
+    grid-template-columns: 1fr;
+  }
+
+  .trade {
+    grid-template-columns: 75px 1fr;
+  }
+
+  .trade .to {
+    grid-column: 2;
+    text-align: left;
+  }
+
+  .account-details {
+    grid-template-columns: 1fr;
+  }
+}
 </style>
 </head>
+
 <body>
 <main>
+
 <header>
   <div>
     <h1>KL Farm Tracker V2</h1>
-    <div class="status"><span class="dot">●</span> <span id="connection">연결 중</span>　온라인 <b id="online">0</b>/<b id="total">0</b>　갱신 <span id="updated">-</span></div>
+    <div class="status">
+      <span class="dot">●</span>
+      <span id="connection">연결 중</span>
+     　온라인 <b id="online">0</b>/<b id="total">0</b>
+     　갱신 <span id="updated">-</span>
+    </div>
   </div>
+
   <input id="search" placeholder="계정 / 아이템 검색">
 </header>
 
 <section class="summary">
-  <div class="stat" style="--c:#55aaff"><small>FINS</small><strong id="FINS">0</strong><span>Sea King's Fin</span></div>
-  <div class="stat" style="--c:#a78bfa"><small>TAILS</small><strong id="TAILS">0</strong><span>Hydra's Tail</span></div>
-  <div class="stat" style="--c:#30d99a"><small>WRAITHS</small><strong id="WRAITHS">0</strong><span>Sea's Wraith</span></div>
-  <div class="stat" style="--c:#ff9066"><small>EREBUS</small><strong id="EREBUS">0</strong><span>Erebus Fruit</span></div>
+  <div class="stat" style="--c:#55aaff">
+    <small>FINS</small>
+    <strong id="FINS">0</strong>
+    <span>Sea King's Fin</span>
+  </div>
+
+  <div class="stat" style="--c:#a78bfa">
+    <small>TAILS</small>
+    <strong id="TAILS">0</strong>
+    <span>Hydra's Tail</span>
+  </div>
+
+  <div class="stat" style="--c:#30d99a">
+    <small>WRAITHS</small>
+    <strong id="WRAITHS">0</strong>
+    <span>Sea's Wraith</span>
+  </div>
+
+  <div class="stat" style="--c:#ff9066">
+    <small>EREBUS</small>
+    <strong id="EREBUS">0</strong>
+    <span>Erebus Fruit</span>
+  </div>
 </section>
 
 <section class="panel">
   <h2>시간당 채굴량</h2>
-  <div class="desc">최근 6시간 · 활성 계정 합산 · 1시간 단위</div>
+  <div class="desc">
+    최근 6시간 · 활성 계정 합산 · 1시간 단위
+  </div>
   <div class="charts" id="charts"></div>
 </section>
 
 <section class="panel">
   <h2>최근 거래</h2>
-  <div class="desc">성공한 거래 · 최신 30건</div>
-  <div class="trade-list" id="trades"><div class="empty">거래 데이터 대기 중...</div></div>
+  <div class="desc">
+    성공한 거래 · 최신 30건
+  </div>
+  <div class="trade-list" id="trades">
+    <div class="empty">거래 데이터 대기 중...</div>
+  </div>
 </section>
 
 <section class="panel">
   <div class="toolbar">
     <div>
       <h2>계정</h2>
-      <div class="desc">행을 누르면 전체 인벤토리 · device 별도 관리 · 6시간 이상 오프라인 자동 제거</div>
+      <div class="desc">
+        행을 누르면 전체 인벤토리 · device 별도 관리 ·
+        6시간 이상 오프라인 자동 제거
+      </div>
       <span class="pill" id="count">전체 0</span>
     </div>
+
     <div>
-      <span class="desc">FINS · TAILS · WRAITHS · EREBUS</span>
+      <span class="desc">
+        FINS · TAILS · WRAITHS · EREBUS
+      </span>
       <button id="selectAll">보이는 계정 전체 선택</button>
       <button id="deleteSelected">선택 삭제</button>
     </div>
   </div>
-  <div class="account-list" id="accounts"><div class="empty">데이터 수집 중...</div></div>
+
+  <div class="account-list" id="accounts">
+    <div class="empty">데이터 수집 중...</div>
+  </div>
 </section>
+
 </main>
 
 <script>
-const types=["FINS","TAILS","WRAITHS","EREBUS"];
-let latest=[];
-let selected=new Set();
-let expanded=new Set();
+const types = ["FINS", "TAILS", "WRAITHS", "EREBUS"];
 
-const safe=v=>String(v??"").replace(/[&<>"']/g,c=>({
-  "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"
-})[c]);
+let latest = [];
+let selected = new Set();
+let expanded = new Set();
 
-function drawChart(canvas,points){
-  const ctx=canvas.getContext("2d");
-  const w=canvas.width=canvas.clientWidth*2;
-  const h=canvas.height=176;
-  ctx.clearRect(0,0,w,h);
-  const max=Math.max(1,...points.map(p=>p.value));
-  ctx.strokeStyle="#263449";
-  ctx.lineWidth=1;
-  for(let i=1;i<=3;i++){
-    const y=h*i/4;
-    ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();
+const safe = value =>
+  String(value ?? "").replace(/[&<>"']/g, c => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  })[c]);
+
+function drawChart(canvas, points) {
+  const ctx = canvas.getContext("2d");
+
+  const w = canvas.width = canvas.clientWidth * 2;
+  const h = canvas.height = 240;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const max = Math.max(1, ...points.map(p => p.value));
+  const gap = w / Math.max(1, points.length);
+
+  ctx.strokeStyle = "#263449";
+  ctx.lineWidth = 1;
+
+  for (let i = 1; i <= 3; i++) {
+    const y = h * i / 4;
+
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(w, y);
+    ctx.stroke();
   }
-  const gap=w/Math.max(1,points.length);
-  ctx.strokeStyle="#39d99a";
-  ctx.lineWidth=3;
+
+  ctx.strokeStyle = "#39d99a";
+  ctx.lineWidth = 4;
   ctx.beginPath();
-  points.forEach((p,i)=>{
-    const x=gap*i+gap/2;
-    const y=h-12-(p.value/max)*(h-28);
-    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+
+  points.forEach((point, i) => {
+    const x = gap * i + gap / 2;
+    const y = h - 25 - (point.value / max) * (h - 55);
+
+    if (i === 0) {
+      ctx.moveTo(x, y);
+    } else {
+      ctx.lineTo(x, y);
+    }
   });
+
   ctx.stroke();
-  ctx.fillStyle="#8291a7";
-  ctx.font="18px Arial";
-  points.forEach((p,i)=>{
-    ctx.fillText(p.label,gap*i+2,h-1);
+
+  ctx.fillStyle = "#8291a7";
+  ctx.font = "20px Arial";
+
+  points.forEach((point, i) => {
+    ctx.fillText(point.label, gap * i + 2, h - 3);
   });
 }
 
-function inventoryHtml(obj){
-  const entries=Object.entries(obj||{});
-  if(!entries.length)return '<div class="empty">아이템 없음</div>';
-  return entries.map(([name,amount])=>
-    '<div class="inv-row"><span>'+safe(name)+'</span><b>'+safe(amount)+'</b></div>'
+function inventoryHtml(obj) {
+  const entries = Object.entries(obj || {});
+
+  if (!entries.length) {
+    return '<div class="empty">아이템 없음</div>';
+  }
+
+  return entries.map(([name, amount]) =>
+    '<div class="inv-row">' +
+      '<span>' + safe(name) + '</span>' +
+      '<b>' + safe(amount) + '</b>' +
+    '</div>'
   ).join("");
 }
 
-function renderAccounts(){
-  const query=document.getElementById("search").value.toLowerCase();
-  const filtered=latest.filter(a=>{
-    const text=[
-      a.player,a.device,a.user_id,
-      ...Object.keys(a.materials||{}),
-      ...Object.keys(a.fruits||{})
+function renderAccounts() {
+  const query = document
+    .getElementById("search")
+    .value
+    .toLowerCase();
+
+  const filtered = latest.filter(account => {
+    const text = [
+      account.player,
+      account.device,
+      account.user_id,
+      ...Object.keys(account.materials || {}),
+      ...Object.keys(account.fruits || {})
     ].join(" ").toLowerCase();
+
     return text.includes(query);
   });
 
-  document.getElementById("count").textContent="전체 "+filtered.length;
-  const box=document.getElementById("accounts");
+  document.getElementById("count").textContent =
+    "전체 " + filtered.length;
 
-  if(!filtered.length){
-    box.innerHTML='<div class="empty">조건에 맞는 계정이 없습니다</div>';
+  const box = document.getElementById("accounts");
+
+  if (!filtered.length) {
+    box.innerHTML =
+      '<div class="empty">조건에 맞는 계정이 없습니다</div>';
     return;
   }
 
-  box.innerHTML=filtered.map(a=>{
-    const key=a.device+":"+a.user_id;
-    const open=expanded.has(key);
+  box.innerHTML = filtered.map(account => {
+    const key = account.device + ":" + account.user_id;
+    const open = expanded.has(key);
 
-    return '<div class="account">' +
-      '<div class="account-top">' +
-        '<input type="checkbox" data-key="'+safe(key)+'" '+(selected.has(key)?"checked":"")+'>' +
-        '<strong>'+safe(a.player)+'</strong>' +
-        '<span class="'+(a.online?"green":"red")+'">'+(a.online?"● Online":"● Offline")+'</span>' +
-        '<button data-expand="'+safe(key)+'">'+(open?"접기":"상세 보기")+'</button>' +
-      '</div>' +
-      '<div class="account-meta">' +
-        '<span>Device: '+safe(a.device)+'</span>' +
-        '<span>ID: '+safe(a.user_id)+'</span>' +
-        '<span>Sea: '+safe(a.sea)+'</span>' +
-        '<span>Level: '+safe(a.level)+'</span>' +
-        '<span>Gems: '+safe(a.gem)+'</span>' +
-        '<span>Beli: '+safe(a.beli)+'</span>' +
-      '</div>' +
-      (open?
-        '<div class="account-details">' +
-          '<div><h4>Materials</h4><div class="inventory">'+inventoryHtml(a.materials)+'</div></div>' +
-          '<div><h4>Fruits</h4><div class="inventory">'+inventoryHtml(a.fruits)+'</div></div>' +
-        '</div>':"") +
-    '</div>';
+    return `
+      <div class="account">
+        <div class="account-top">
+          <input
+            type="checkbox"
+            data-key="${safe(key)}"
+            ${selected.has(key) ? "checked" : ""}
+          >
+
+          <strong>${safe(account.player)}</strong>
+
+          <span class="${account.online ? "green" : "red"}">
+            ${account.online ? "● Online" : "● Offline"}
+          </span>
+
+          <button data-expand="${safe(key)}">
+            ${open ? "접기" : "상세 보기"}
+          </button>
+        </div>
+
+        <div class="account-meta">
+          <span>Device: ${safe(account.device)}</span>
+          <span>ID: ${safe(account.user_id)}</span>
+          <span>Sea: ${safe(account.sea)}</span>
+          <span>Level: ${safe(account.level)}</span>
+          <span>Gems: ${safe(account.gem)}</span>
+          <span>Beli: ${safe(account.beli)}</span>
+        </div>
+
+        ${open ? `
+          <div class="account-details">
+            <div>
+              <h4>Materials</h4>
+              <div class="inventory">
+                ${inventoryHtml(account.materials)}
+              </div>
+            </div>
+
+            <div>
+              <h4>Fruits</h4>
+              <div class="inventory">
+                ${inventoryHtml(account.fruits)}
+              </div>
+            </div>
+          </div>
+        ` : ""}
+      </div>
+    `;
   }).join("");
 
-  box.querySelectorAll("[data-key]").forEach(el=>{
-    el.addEventListener("change",()=>{
-      if(el.checked)selected.add(el.dataset.key);
-      else selected.delete(el.dataset.key);
+  box.querySelectorAll("[data-key]").forEach(element => {
+    element.addEventListener("change", () => {
+      if (element.checked) {
+        selected.add(element.dataset.key);
+      } else {
+        selected.delete(element.dataset.key);
+      }
     });
   });
 
-  box.querySelectorAll("[data-expand]").forEach(el=>{
-    el.addEventListener("click",()=>{
-      const key=el.dataset.expand;
-      if(expanded.has(key))expanded.delete(key);
-      else expanded.add(key);
+  box.querySelectorAll("[data-expand]").forEach(element => {
+    element.addEventListener("click", () => {
+      const key = element.dataset.expand;
+
+      if (expanded.has(key)) {
+        expanded.delete(key);
+      } else {
+        expanded.add(key);
+      }
+
       renderAccounts();
     });
   });
 }
 
-function renderTrades(list){
-  const box=document.getElementById("trades");
-  if(!list.length){
-    box.innerHTML='<div class="empty">거래 데이터 대기 중...</div>';
+function renderTrades(list) {
+  const box = document.getElementById("trades");
+
+  if (!list.length) {
+    box.innerHTML =
+      '<div class="empty">거래 데이터 대기 중...</div>';
     return;
   }
 
-  box.innerHTML=list.map(t=>{
-    const d=new Date(t.time);
-    return '<div class="trade">' +
-      '<div class="time">'+d.toLocaleTimeString("ko-KR")+'</div>' +
-      '<div class="items">'+safe(t.from)+' → '+safe(t.to)+'<br>'+safe(t.items)+'</div>' +
-      '<div class="to">'+d.toLocaleDateString("ko-KR")+'</div>' +
-    '</div>';
+  box.innerHTML = list.map(trade => {
+    const date = new Date(trade.time);
+
+    return `
+      <div class="trade">
+        <div class="time">
+          ${date.toLocaleTimeString("ko-KR")}
+        </div>
+
+        <div class="items">
+          ${safe(trade.from)} → ${safe(trade.to)}
+          <br>
+          ${safe(trade.items)}
+        </div>
+
+        <div class="to">
+          ${date.toLocaleDateString("ko-KR")}
+        </div>
+      </div>
+    `;
   }).join("");
 }
 
-async function update(){
-  try{
-    const response=await fetch("/api/track2/dashboard",{cache:"no-store"});
-    if(!response.ok)throw new Error("API error");
-    const data=await response.json();
+async function update() {
+  try {
+    const response = await fetch(
+      "/api/track2/dashboard",
+      { cache: "no-store" }
+    );
 
-    document.getElementById("connection").textContent="연결됨";
-    document.getElementById("online").textContent=data.online;
-    document.getElementById("total").textContent=data.total;
-    document.getElementById("updated").textContent=new Date(data.updated).toLocaleTimeString("ko-KR");
+    if (!response.ok) {
+      throw new Error("API error");
+    }
 
-    types.forEach(type=>{
-      const info=data.summary[type];
-      document.getElementById(type).textContent=info.total.toLocaleString();
+    const data = await response.json();
 
-      const canvasId="chart-"+type;
-      let el=document.getElementById(canvasId);
+    document.getElementById("connection").textContent = "연결됨";
+    document.getElementById("online").textContent = data.online;
+    document.getElementById("total").textContent = data.total;
 
-      if(!el){
-        const card=document.createElement("div");
-        card.className="chart";
-        card.innerHTML='<div class="chart-head"><span>'+type+'</span><b id="rate-'+type+'">0/h</b></div><canvas id="'+canvasId+'"></canvas>';
+    document.getElementById("updated").textContent =
+      new Date(data.updated).toLocaleTimeString("ko-KR");
+
+    types.forEach(type => {
+      const info = data.summary[type];
+
+      document.getElementById(type).textContent =
+        info.total.toLocaleString();
+
+      const canvasId = "chart-" + type;
+      let canvas = document.getElementById(canvasId);
+
+      if (!canvas) {
+        const card = document.createElement("div");
+
+        card.className = "chart";
+
+        card.innerHTML = `
+          <div class="chart-head">
+            <span>${type}</span>
+            <b id="rate-${type}">0/h</b>
+          </div>
+          <canvas id="${canvasId}"></canvas>
+        `;
+
         document.getElementById("charts").appendChild(card);
-        el=document.getElementById(canvasId);
+
+        canvas = document.getElementById(canvasId);
       }
 
-      document.getElementById("rate-"+type).textContent=info.hourly.toLocaleString()+"/h";
-      drawChart(el,info.chart);
+      document.getElementById("rate-" + type).textContent =
+        info.hourly.toLocaleString() + "/h";
+
+      drawChart(canvas, info.chart);
     });
 
-    latest=data.accounts;
+    latest = data.accounts;
+
     renderAccounts();
     renderTrades(data.trades);
-  }catch(e){
-    document.getElementById("connection").textContent="연결 오류";
+
+  } catch (error) {
+    document.getElementById("connection").textContent = "연결 오류";
   }
 }
 
-document.getElementById("search").addEventListener("input",renderAccounts);
+document.getElementById("search").addEventListener(
+  "input",
+  renderAccounts
+);
 
-document.getElementById("selectAll").addEventListener("click",()=>{
-  const query=document.getElementById("search").value.toLowerCase();
-  latest.filter(a=>{
-    const text=[a.player,a.device,a.user_id,...Object.keys(a.materials||{}),...Object.keys(a.fruits||{})].join(" ").toLowerCase();
-    return text.includes(query);
-  }).forEach(a=>selected.add(a.device+":"+a.user_id));
-  renderAccounts();
-});
+document.getElementById("selectAll").addEventListener(
+  "click",
+  () => {
+    const query = document
+      .getElementById("search")
+      .value
+      .toLowerCase();
 
-document.getElementById("deleteSelected").addEventListener("click",async()=>{
-  if(!selected.size)return alert("삭제할 계정을 선택해 주세요.");
-  if(!confirm(selected.size+"개 계정을 삭제할까요?"))return;
+    latest.filter(account => {
+      const text = [
+        account.player,
+        account.device,
+        account.user_id,
+        ...Object.keys(account.materials || {}),
+        ...Object.keys(account.fruits || {})
+      ].join(" ").toLowerCase();
 
-  await fetch("/api/track2/accounts/delete",{
-    method:"POST",
-    headers:{"Content-Type":"application/json"},
-    body:JSON.stringify({keys:Array.from(selected)})
-  });
+      return text.includes(query);
+    }).forEach(account => {
+      selected.add(account.device + ":" + account.user_id);
+    });
 
-  selected.clear();
-  update();
-});
+    renderAccounts();
+  }
+);
+
+document.getElementById("deleteSelected").addEventListener(
+  "click",
+  async () => {
+    if (!selected.size) {
+      alert("삭제할 계정을 선택해 주세요.");
+      return;
+    }
+
+    if (!confirm(selected.size + "개 계정을 삭제할까요?")) {
+      return;
+    }
+
+    await fetch("/api/track2/accounts/delete", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        keys: Array.from(selected)
+      })
+    });
+
+    selected.clear();
+    update();
+  }
+);
 
 update();
-setInterval(update,2000);
+setInterval(update, 2000);
 </script>
+
 </body>
 </html>`);
 });
