@@ -1,6 +1,4 @@
 const express = require("express");
-const fs = require("fs");
-const path = require("path");
 const { Pool } = require("pg");
 
 const app = express();
@@ -489,7 +487,7 @@ const TRADE_DEFAULTS = {
   trade_cooldown_sec: Math.max(0, Number(process.env.TRADE_COOLDOWN_SEC) || 12),
   put_delay_sec: Math.max(0.05, Number(process.env.TRADE_PUT_DELAY_SEC) || 0.12),
   invite_interval: Math.max(1, Number(process.env.TRADE_INVITE_INTERVAL) || 15),
-  farm_url: process.env.TRADE_FARM_URL || "https://lucus-track-v2.onrender.com/shop/kl_hop_farm.lua",
+  farm_url: process.env.TRADE_FARM_URL || "",
   job_id: process.env.TRADE_JOB_ID || "lucus-hub",
   notify_receiver_done: process.env.TRADE_NOTIFY_RECEIVER_DONE === "true",
   notify_sender_done: process.env.TRADE_NOTIFY_SENDER_DONE !== "false",
@@ -630,17 +628,6 @@ app.get("/api/stock/counts", (req, res) => {
   );
   if (!account) return res.json({ connected: false, items: {} });
   res.json({ connected: true, items: account.fruits || {} });
-});
-
-// Serve the original farming script for the trade loader's post-trade restart.
-app.get("/shop/kl_hop_farm.lua", (req, res) => {
-  try {
-    const farmScript = fs.readFileSync(path.join(__dirname, "shop", "kl_hop_farm.lua"), "utf8");
-    res.type("text/plain; charset=utf-8").send(farmScript);
-  } catch (error) {
-    console.error("[FARM SCRIPT] read failed:", error);
-    res.status(404).type("text/plain").send("Farm script not found");
-  }
 });
 
 // Small local coordination module: vending is deliberately disabled; farm lock is a no-op.
@@ -1138,6 +1125,7 @@ button:hover {
     <button class="tab-button" data-status="online">온라인 <b id="onlineCount">0</b></button>
     <button class="tab-button" data-status="offline">오프라인 <b id="offlineCount">0</b></button>
   </div>
+  <div class="account-tabs" id="deviceTabs"></div>
   <div class="account-list" id="accountList"><div class="empty">계정 수집 중...</div></div>
 </section>
 
@@ -1150,6 +1138,7 @@ let latest = [];
 let selected = new Set();
 let expanded = new Set();
 let activeStatus = "all";
+let activeDevice = "all";
 let lastDashboard = null;
 
 const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -1240,17 +1229,39 @@ function renderAccounts() {
   const query = document.getElementById("search").value.trim().toLowerCase();
   const matchesQuery = account => [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase().includes(query);
   const searched = latest.filter(matchesQuery);
-  const onlineCount = searched.filter(a => a.online).length;
-  const offlineCount = searched.length - onlineCount;
-  document.getElementById("allCount").textContent = searched.length;
+
+  const devices = [...new Set(latest.map(account => String(account.device || "unknown")))].sort((a, b) => a.localeCompare(b));
+  if (activeDevice !== "all" && !devices.includes(activeDevice)) activeDevice = "all";
+
+  const deviceTabs = document.getElementById("deviceTabs");
+  const deviceButtons = [{ value: "all", label: "전체 디바이스", count: searched.length }].concat(
+    devices.map((device, index) => ({
+      value: device,
+      label: "farm" + (index + 1),
+      count: searched.filter(account => String(account.device || "unknown") === device).length
+    }))
+  );
+  deviceTabs.innerHTML = deviceButtons.map(item =>
+    '<button class="tab-button ' + (activeDevice === item.value ? 'active' : '') + '" data-device="' + safe(item.value) + '">' +
+    safe(item.label) + ' <b>' + item.count + '</b></button>'
+  ).join("");
+
+  const deviceFiltered = activeDevice === "all"
+    ? searched
+    : searched.filter(account => String(account.device || "unknown") === activeDevice);
+
+  const onlineCount = deviceFiltered.filter(a => a.online).length;
+  const offlineCount = deviceFiltered.length - onlineCount;
+  document.getElementById("allCount").textContent = deviceFiltered.length;
   document.getElementById("onlineCount").textContent = onlineCount;
   document.getElementById("offlineCount").textContent = offlineCount;
 
   document.querySelectorAll("[data-status]").forEach(btn => btn.classList.toggle("active", btn.dataset.status === activeStatus));
 
-  let visible = searched;
+  let visible = deviceFiltered;
   if (activeStatus === "online") visible = visible.filter(a => a.online);
   if (activeStatus === "offline") visible = visible.filter(a => !a.online);
+
   const list = document.getElementById("accountList");
   list.innerHTML = visible.length ? visible.map(accountCard).join("") : '<div class="empty">표시할 계정이 없습니다</div>';
   list.querySelectorAll("[data-key]").forEach(el => el.addEventListener("change", () => {
@@ -1261,6 +1272,11 @@ function renderAccounts() {
   list.querySelectorAll("[data-expand]").forEach(el => el.addEventListener("click", () => {
     const key = el.dataset.expand;
     if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+    renderAccounts();
+  }));
+
+  deviceTabs.querySelectorAll("[data-device]").forEach(el => el.addEventListener("click", () => {
+    activeDevice = el.dataset.device;
     renderAccounts();
   }));
 }
@@ -1378,8 +1394,11 @@ function getVisibleAccounts() {
     const statusMatch =
       activeStatus === "all" ||
       (activeStatus === "online" ? account.online : !account.online);
+    const deviceMatch =
+      activeDevice === "all" ||
+      String(account.device || "unknown") === activeDevice;
 
-    return text.includes(query) && statusMatch;
+    return text.includes(query) && statusMatch && deviceMatch;
   });
 }
 
