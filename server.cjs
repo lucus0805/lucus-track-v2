@@ -470,6 +470,232 @@ app.post("/api/track2/accounts/delete", async (req, res) => {
   res.json({ success: true, deleted });
 });
 
+// --- Original KL trade API compatibility layer (Lucus) ---
+// Accept both https://host/api/... and the original https://host/kl/api/... form.
+app.use((req, res, next) => {
+  if (req.url === "/kl") req.url = "/";
+  else if (req.url.startsWith("/kl/")) req.url = req.url.slice(3);
+  next();
+});
+app.use(express.text({ type: "text/plain", limit: "32kb" }));
+
+const TRADE_DEFAULTS = {
+  receiver: process.env.TRADE_RECEIVER || "ZelioRx",
+  trade_all: process.env.TRADE_ALL !== "false",
+  items: [],
+  max_slots: Math.min(8, Math.max(1, Number(process.env.TRADE_MAX_SLOTS) || 8)),
+  trade_cooldown_sec: Math.max(0, Number(process.env.TRADE_COOLDOWN_SEC) || 12),
+  put_delay_sec: Math.max(0.05, Number(process.env.TRADE_PUT_DELAY_SEC) || 0.12),
+  invite_interval: Math.max(1, Number(process.env.TRADE_INVITE_INTERVAL) || 15),
+  farm_url: process.env.TRADE_FARM_URL || "",
+  job_id: process.env.TRADE_JOB_ID || "lucus-hub",
+  notify_receiver_done: process.env.TRADE_NOTIFY_RECEIVER_DONE === "true",
+  notify_sender_done: process.env.TRADE_NOTIFY_SENDER_DONE !== "false",
+  done_delay: Math.max(0, Number(process.env.TRADE_DONE_DELAY) || 0)
+};
+
+async function ensureTradeTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS trade_farm_heartbeats (
+      player TEXT PRIMARY KEY,
+      role TEXT NOT NULL,
+      receiver TEXT NOT NULL DEFAULT '',
+      job_id TEXT NOT NULL DEFAULT '',
+      place_id BIGINT NOT NULL DEFAULT 0,
+      job TEXT NOT NULL DEFAULT '',
+      items JSONB NOT NULL DEFAULT '{}'::jsonb,
+      trade_partner TEXT NOT NULL DEFAULT '',
+      last_seen BIGINT NOT NULL
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS trade_farm_events (
+      id BIGSERIAL PRIMARY KEY,
+      event_data JSONB NOT NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS trade_harvest_pings (
+      player TEXT PRIMARY KEY,
+      kinds INTEGER NOT NULL DEFAULT 0,
+      total INTEGER NOT NULL DEFAULT 0,
+      fins INTEGER NOT NULL DEFAULT 0,
+      last_seen BIGINT NOT NULL,
+      completed_at BIGINT NOT NULL DEFAULT 0
+    )
+  `);
+}
+
+// A sender asks for the active receiver and the shared trade settings.
+app.get("/api/trade-farm/config", (req, res) => {
+  res.json({ ok: true, ...TRADE_DEFAULTS });
+});
+
+// The receiver heartbeat is the source of truth for the hub server instance.
+app.get("/api/trade-farm/hub", async (req, res) => {
+  try {
+    const receiver = TRADE_DEFAULTS.receiver.toLowerCase();
+    const result = await pool.query(
+      `SELECT job_id, place_id, job, last_seen
+       FROM trade_farm_heartbeats
+       WHERE lower(player) = $1 AND role = 'receiver'
+       ORDER BY last_seen DESC LIMIT 1`,
+      [receiver]
+    );
+    const row = result.rows[0];
+    if (!row || Date.now() - Number(row.last_seen) > 90000) {
+      return res.json({ ok: false, job: "", place_id: 0 });
+    }
+    res.json({
+      ok: true,
+      job: row.job || row.job_id,
+      place_id: Number(row.place_id) || 0
+    });
+  } catch (error) {
+    console.error("[TRADE API] hub:", error);
+    res.status(500).json({ ok: false, error: "hub lookup failed" });
+  }
+});
+
+app.post("/api/trade-farm/heartbeat", async (req, res) => {
+  try {
+    const d = req.body || {};
+    if (!d.player || !d.job_id) {
+      return res.status(400).json({ ok: false, error: "player and job_id required" });
+    }
+    const playerName = String(d.player);
+    const role = String(d.role || "sender").toLowerCase() === "receiver" ? "receiver" : "sender";
+    const items = d.items && typeof d.items === "object" && !Array.isArray(d.items) ? d.items : {};
+    await pool.query(
+      `INSERT INTO trade_farm_heartbeats
+        (player, role, receiver, job_id, place_id, job, items, trade_partner, last_seen)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9)
+       ON CONFLICT (player) DO UPDATE SET
+         role=EXCLUDED.role, receiver=EXCLUDED.receiver, job_id=EXCLUDED.job_id,
+         place_id=EXCLUDED.place_id, job=EXCLUDED.job, items=EXCLUDED.items,
+         trade_partner=EXCLUDED.trade_partner, last_seen=EXCLUDED.last_seen`,
+      [playerName, role, String(d.receiver || ""), String(d.job_id), Number(d.place_id) || 0,
+       String(d.job || ""), JSON.stringify(items), String(d.trade_partner || ""), Date.now()]
+    );
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("[TRADE API] heartbeat:", error);
+    res.status(500).json({ ok: false, error: "heartbeat save failed" });
+  }
+});
+
+app.post("/api/trade-farm/event", async (req, res) => {
+  try {
+    const d = req.body || {};
+    const now = Date.now();
+    await pool.query(
+      "INSERT INTO trade_farm_events (event_data, created_at) VALUES ($1::jsonb, $2)",
+      [JSON.stringify(d), now]
+    );
+    if (d.event === "trade_success" || d.event === "trade_received") {
+      const from = String(d.player || d.partner || "unknown");
+      const to = String(d.receiver || TRADE_DEFAULTS.receiver);
+      const itemData = d.items && typeof d.items === "object" ? d.items : {};
+      const itemText = Object.entries(itemData).map(([name, qty]) => `${name} x${qty}`).join(", ") || String(d.reason || d.event);
+      const trade = { from, to, items: itemText, time: now };
+      trades.unshift(trade);
+      while (trades.length > 30) trades.pop();
+      await pool.query(
+        "INSERT INTO tracker_trades (trade_data, created_at) VALUES ($1::jsonb, $2)",
+        [JSON.stringify(trade), now]
+      );
+      await pool.query(`DELETE FROM tracker_trades WHERE id NOT IN (SELECT id FROM tracker_trades ORDER BY created_at DESC, id DESC LIMIT 30)`);
+    }
+    res.json({ ok: true });
+  } catch (error) {
+    console.error("[TRADE API] event:", error);
+    res.status(500).json({ ok: false, error: "event save failed" });
+  }
+});
+
+// Stock endpoint used by the original script to enforce the receiver fruit cap.
+app.get("/api/stock/counts", (req, res) => {
+  const expected = process.env.STOCK_API_KEY;
+  const supplied = req.get("X-API-Key") || "";
+  if (!expected || supplied !== expected) {
+    return res.status(401).json({ connected: false, error: "invalid API key" });
+  }
+  const receiver = TRADE_DEFAULTS.receiver.toLowerCase();
+  const now = Date.now();
+  const account = Array.from(accounts.values()).find(a =>
+    String(a.player || "").toLowerCase() === receiver && now - Number(a.last_seen || 0) < 35000
+  );
+  if (!account) return res.json({ connected: false, items: {} });
+  res.json({ connected: true, items: account.fruits || {} });
+});
+
+// Small local coordination module: vending is deliberately disabled; farm lock is a no-op.
+app.get("/shop/kl_trade_coord.lua", (req, res) => {
+  res.type("text/plain").send(`local coord = {}
+function coord.acquire(kind, ttl) return true end
+function coord.release(kind) return true end
+function coord.vendingBusy() return false end
+getgenv().KpTradeCoord = coord
+return coord`);
+});
+
+// The script discovers the harvest coordination base from this text file.
+app.get("/shop/kl2s_url.txt", (req, res) => {
+  const forwardedProto = String(req.get("x-forwarded-proto") || "https").split(",")[0];
+  const host = req.get("host");
+  res.type("text/plain").send(`${forwardedProto}://${host}`);
+});
+
+app.post("/harvest/ping", async (req, res) => {
+  try {
+    const raw = String(req.body || "");
+    const [playerName, kinds, total, fins] = raw.split("|");
+    if (!playerName) return res.status(400).send("bad request");
+    await pool.query(
+      `INSERT INTO trade_harvest_pings (player,kinds,total,fins,last_seen,completed_at)
+       VALUES ($1,$2,$3,$4,$5,0)
+       ON CONFLICT (player) DO UPDATE SET kinds=EXCLUDED.kinds,total=EXCLUDED.total,
+       fins=EXCLUDED.fins,last_seen=EXCLUDED.last_seen,completed_at=0`,
+      [playerName, Number(kinds)||0, Number(total)||0, Number(fins)||0, Date.now()]
+    );
+    res.type("text/plain").send("ok");
+  } catch (error) {
+    console.error("[HARVEST] ping:", error);
+    res.status(500).send("error");
+  }
+});
+
+app.get("/harvest", async (req, res) => {
+  try {
+    const now = Date.now();
+    const result = await pool.query(
+      `SELECT player, last_seen FROM trade_harvest_pings
+       WHERE last_seen > $1 AND fins > 0 AND completed_at = 0
+       ORDER BY last_seen ASC, fins DESC, player ASC LIMIT 1`,
+      [now - 90000]
+    );
+    const leader = result.rows[0];
+    res.type("text/plain").send(leader ? `${leader.player}|${Number(leader.last_seen) + 90000}` : "|0");
+  } catch (error) {
+    console.error("[HARVEST] get:", error);
+    res.status(500).type("text/plain").send("|0");
+  }
+});
+
+app.post("/harvest/done", async (req, res) => {
+  try {
+    const playerName = String(req.body || "").trim();
+    if (playerName) {
+      await pool.query("UPDATE trade_harvest_pings SET completed_at=$2 WHERE player=$1", [playerName, Date.now()]);
+    }
+    res.type("text/plain").send("ok");
+  } catch (error) {
+    console.error("[HARVEST] done:", error);
+    res.status(500).send("error");
+  }
+});
+
 // 대시보드
 app.get("/", (req, res) => {
   res.send(`<!DOCTYPE html>
@@ -899,9 +1125,6 @@ button:hover {
     <button class="tab-button" data-status="online">온라인 <b id="onlineCount">0</b></button>
     <button class="tab-button" data-status="offline">오프라인 <b id="offlineCount">0</b></button>
   </div>
-  <div class="account-tabs" id="deviceTabs">
-    <button class="tab-button active" data-device="all">전체 디바이스</button>
-  </div>
   <div class="account-list" id="accountList"><div class="empty">계정 수집 중...</div></div>
 </section>
 
@@ -914,7 +1137,6 @@ let latest = [];
 let selected = new Set();
 let expanded = new Set();
 let activeStatus = "all";
-let activeDevice = "all";
 let lastDashboard = null;
 
 const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -1005,31 +1227,15 @@ function renderAccounts() {
   const query = document.getElementById("search").value.trim().toLowerCase();
   const matchesQuery = account => [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase().includes(query);
   const searched = latest.filter(matchesQuery);
-  const devices = [...new Set(latest.map(account => String(account.device || "unknown")))].sort((a, b) => a.localeCompare(b));
-  if (activeDevice !== "all" && !devices.includes(activeDevice)) activeDevice = "all";
-
-  const deviceTabs = document.getElementById("deviceTabs");
-  const deviceButtons = [{ value: "all", label: "전체 디바이스", count: searched.length }].concat(
-    devices.map((device, index) => ({
-      value: device,
-      label: "farm" + (index + 1),
-      count: searched.filter(account => String(account.device || "unknown") === device).length
-    }))
-  );
-  deviceTabs.innerHTML = deviceButtons.map(item =>
-    '<button class="tab-button ' + (activeDevice === item.value ? 'active' : '') + '" data-device="' + safe(item.value) + '">' +
-    safe(item.label) + ' <b>' + item.count + '</b></button>'
-  ).join("");
-
-  let deviceFiltered = activeDevice === "all" ? searched : searched.filter(account => String(account.device || "unknown") === activeDevice);
-  const onlineCount = deviceFiltered.filter(a => a.online).length;
-  const offlineCount = deviceFiltered.length - onlineCount;
-  document.getElementById("allCount").textContent = deviceFiltered.length;
+  const onlineCount = searched.filter(a => a.online).length;
+  const offlineCount = searched.length - onlineCount;
+  document.getElementById("allCount").textContent = searched.length;
   document.getElementById("onlineCount").textContent = onlineCount;
   document.getElementById("offlineCount").textContent = offlineCount;
+
   document.querySelectorAll("[data-status]").forEach(btn => btn.classList.toggle("active", btn.dataset.status === activeStatus));
 
-  let visible = deviceFiltered;
+  let visible = searched;
   if (activeStatus === "online") visible = visible.filter(a => a.online);
   if (activeStatus === "offline") visible = visible.filter(a => !a.online);
   const list = document.getElementById("accountList");
@@ -1144,13 +1350,6 @@ document.getElementById("statusTabs").addEventListener("click", event => {
   renderAccounts();
 });
 
-document.getElementById("deviceTabs").addEventListener("click", event => {
-  const button = event.target.closest("[data-device]");
-  if (!button) return;
-  activeDevice = button.dataset.device;
-  renderAccounts();
-});
-
 function getVisibleAccounts() {
   const query = document.getElementById("search").value.trim().toLowerCase();
 
@@ -1166,9 +1365,8 @@ function getVisibleAccounts() {
     const statusMatch =
       activeStatus === "all" ||
       (activeStatus === "online" ? account.online : !account.online);
-    const deviceMatch = activeDevice === "all" || String(account.device || "unknown") === activeDevice;
 
-    return text.includes(query) && statusMatch && deviceMatch;
+    return text.includes(query) && statusMatch;
   });
 }
 
@@ -1249,6 +1447,7 @@ setInterval(update, 2000);
 async function startServer() {
   try {
     await initializeDatabase();
+    await ensureTradeTables();
     app.listen(PORT, "0.0.0.0", () => {
       console.log("Lucus Track V2 running on port " + PORT);
     });
