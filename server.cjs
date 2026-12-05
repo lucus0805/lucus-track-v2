@@ -139,48 +139,37 @@ function trackedGains(accountList, type, since) {
 
 function hourlyChart(accountList, type) {
   const now = Date.now();
+  const windowStart = now - HISTORY_MS;
   const aliases = TRACKED[type].map(normalize);
-  const points = [];
+  const bucketCount = 36;
+  const bucketSize = HISTORY_MS / bucketCount;
+  const buckets = Array(bucketCount).fill(0);
 
-  for (let i = 5; i >= 0; i--) {
-    const start = now - (i + 1) * 60 * 60 * 1000;
-    const end = now - i * 60 * 60 * 1000;
-
-    let total = 0;
-
-    for (const account of accountList) {
-      for (const entry of account.history) {
-        if (entry.time < start || entry.time >= end) continue;
-
-        const inventory = {
-          ...entry.materials,
-          ...entry.fruits
-        };
-
-        for (const [name, amount] of Object.entries(inventory)) {
-          const normalized = normalize(name);
-
-          if (
-            aliases.some(alias =>
-              normalized.includes(alias) || alias.includes(normalized)
-            )
-          ) {
-            total += num(amount);
-          }
+  for (const account of accountList) {
+    for (const entry of account.history || []) {
+      if (entry.time < windowStart || entry.time > now) continue;
+      const inventory = { ...entry.materials, ...entry.fruits };
+      let gained = 0;
+      for (const [name, amount] of Object.entries(inventory)) {
+        const normalized = normalize(name);
+        if (aliases.some(alias => normalized.includes(alias) || alias.includes(normalized))) {
+          gained += num(amount);
         }
       }
+      const index = Math.min(bucketCount - 1, Math.floor((entry.time - windowStart) / bucketSize));
+      buckets[index] += gained;
     }
-
-    points.push({
-      label: new Date(start).toLocaleTimeString("ko-KR", {
-        hour: "2-digit",
-        minute: "2-digit"
-      }),
-      value: total
-    });
   }
 
-  return points;
+  let running = 0;
+  return buckets.map((amount, index) => {
+    running += amount;
+    const time = new Date(windowStart + (index + 1) * bucketSize);
+    return {
+      label: time.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }),
+      value: running
+    };
+  });
 }
 
 // 서버 상태 확인
@@ -524,34 +513,38 @@ input {
 
 .charts {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
 }
 
 .chart {
-  height: 165px;
+  height: 192px;
+  min-width: 0;
   background: #0e141e;
   border: 1px solid #263449;
-  border-radius: 9px;
-  padding: 14px;
+  border-radius: 12px;
+  padding: 12px 14px 8px;
 }
 
 .chart-head {
   display: flex;
   justify-content: space-between;
-  font-size: 12px;
-  font-weight: bold;
-  color: #a6b5ca;
+  align-items: center;
+  font-size: 11px;
+  letter-spacing: .7px;
+  font-weight: 700;
+  color: #8999b0;
 }
 
 .chart-head b {
   color: #35d99a;
   font-size: 14px;
+  letter-spacing: 0;
 }
 
 canvas {
   width: 100%;
-  height: 120px;
+  height: 150px;
   display: block;
 }
 
@@ -620,80 +613,68 @@ button:hover {
   background: #223149;
 }
 
+.account-tabs, .status-tabs {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.tab-button {
+  padding: 7px 12px;
+  border-radius: 18px;
+  background: #0d131d;
+  border: 1px solid #2a3b50;
+  color: #9eacc0;
+}
+
+.tab-button.active {
+  color: #e4edf9;
+  background: #1b2a3d;
+  border-color: #426486;
+}
+
+.tab-button b { color: #dce7f5; margin-left: 4px; }
+
 .account-list {
-  margin-top: 14px;
+  margin-top: 12px;
+  border-top: 1px solid #263449;
 }
 
 .account {
-  border: 1px solid #27374b;
-  background: #0d131d;
-  border-radius: 8px;
-  padding: 15px;
-  margin-bottom: 8px;
-}
-
-.account-top {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(210px, 2fr) 105px repeat(4, minmax(70px, 1fr)) 42px;
   gap: 12px;
-  flex-wrap: wrap;
+  align-items: center;
+  min-height: 63px;
+  padding: 10px 5px;
+  border-bottom: 1px solid #263449;
 }
 
-.account-top strong {
-  font-size: 15px;
-}
-
-.account-top input {
-  accent-color: #39d99a;
-  width: 16px;
-  height: 16px;
-}
-
-.green {
-  color: #39d99a;
-}
-
-.red {
-  color: #ff7777;
-}
-
-.account-meta {
-  color: #8d9cb1;
-  font-size: 12px;
-  margin-top: 9px;
-  display: flex;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
+.account-name { min-width: 0; }
+.account-name strong { display:block; font-size: 13px; overflow:hidden; text-overflow:ellipsis; }
+.account-name small { display:block; color:#8493a9; font-size:11px; margin-top:3px; }
+.account-status { justify-self:start; border-radius:20px; padding:3px 9px; font-size:10px; font-weight:700; }
+.account-status.online { color:#39d99a; background:rgba(57,217,154,.12); }
+.account-status.offline { color:#ff8585; background:rgba(255,119,119,.12); }
+.account-item small { display:block; color:#718199; font-size:9px; letter-spacing:.5px; }
+.account-item b { display:block; font-size:13px; margin-top:2px; }
+.account-actions { display:flex; justify-content:flex-end; gap:4px; align-items:center; }
+.account-actions button { padding:4px 6px; border:0; background:transparent; color:#61758e; }
+.account input[type=checkbox] { width:15px; height:15px; accent-color:#39d99a; }
 .account-details {
-  margin-top: 12px;
+  grid-column: 1 / -1;
+  margin-top: 6px;
   border-top: 1px solid #263449;
-  padding-top: 12px;
+  padding: 12px 4px 4px;
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
 }
 
-.account-details h4 {
-  font-size: 13px;
-  margin: 0 0 8px;
-  color: #9db0c9;
-}
-
-.inventory {
-  max-height: 220px;
-  overflow: auto;
-}
-
-.inv-row {
-  display: flex;
-  justify-content: space-between;
-  border-bottom: 1px solid #202c3c;
-  padding: 7px 3px;
-  font-size: 12px;
-}
-
+.account-details h4 { font-size:12px; margin:0 0 8px; color:#9db0c9; }
+.inventory { max-height:220px; overflow:auto; }
+.inv-row { display:flex; justify-content:space-between; border-bottom:1px solid #202c3c; padding:7px 3px; font-size:12px; }
 .empty {
   text-align: center;
   color: #7d8ca2;
@@ -728,6 +709,11 @@ button:hover {
   .charts {
     grid-template-columns: 1fr;
   }
+
+  .account {
+    grid-template-columns: minmax(130px, 1.5fr) 85px repeat(2, minmax(55px, 1fr)) 38px;
+  }
+  .account-item:nth-of-type(n+4) { display:none; }
 
   .trade {
     grid-template-columns: 75px 1fr;
@@ -810,198 +796,150 @@ button:hover {
   <div class="toolbar">
     <div>
       <h2>계정</h2>
-      <div class="desc">
-        오프라인 계정은 자동 삭제하지 않고 계속 보관합니다.
-      </div>
+      <div class="desc">행을 누르면 전체 인벤토리 · Device 탭으로 계정 분리 · 오프라인 계정도 계속 보관</div>
       <span class="pill" id="count">전체 0</span>
     </div>
-
     <div>
-      <span class="desc">
-        FINS · TAILS · WRAITHS · EREBUS
-      </span>
       <button id="selectAll">보이는 계정 전체 선택</button>
       <button id="deleteSelected">선택 삭제</button>
     </div>
   </div>
-
-  <h3 style="margin:20px 0 8px;color:#39d99a">● Online Accounts <span class="pill" id="onlineCount">0</span></h3>
-  <div class="account-list" id="onlineAccounts">
-    <div class="empty">온라인 계정 수집 중...</div>
+  <div class="status-tabs" id="statusTabs">
+    <button class="tab-button active" data-status="all">전체 <b id="allCount">0</b></button>
+    <button class="tab-button" data-status="online">온라인 <b id="onlineCount">0</b></button>
+    <button class="tab-button" data-status="offline">오프라인 <b id="offlineCount">0</b></button>
   </div>
-
-  <h3 style="margin:24px 0 8px;color:#ff7777">● Offline Accounts <span class="pill" id="offlineCount">0</span></h3>
-  <div class="account-list" id="offlineAccounts">
-    <div class="empty">오프라인 계정 없음</div>
-  </div>
+  <div class="account-tabs" id="deviceTabs"></div>
+  <div class="account-list" id="accountList"><div class="empty">계정 수집 중...</div></div>
 </section>
 
 </main>
 
 <script>
 const types = ["FINS", "TAILS", "WRAITHS", "EREBUS"];
-
+const chartColors = { FINS: "#55aaff", TAILS: "#a78bfa", WRAITHS: "#30d99a", EREBUS: "#ff9066" };
 let latest = [];
 let selected = new Set();
 let expanded = new Set();
+let activeStatus = "all";
+let activeDevice = "all";
+let lastDashboard = null;
 
-const safe = value =>
-  String(value ?? "").replace(/[&<>"']/g, c => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  })[c]);
+const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+})[c]);
 
-function drawChart(canvas, points) {
+function drawChart(canvas, points, color) {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const w = Math.max(300, Math.floor(rect.width * dpr));
+  const h = Math.max(170, Math.floor(rect.height * dpr));
+  canvas.width = w; canvas.height = h;
   const ctx = canvas.getContext("2d");
-
-  const w = canvas.width = canvas.clientWidth * 2;
-  const h = canvas.height = 240;
-
   ctx.clearRect(0, 0, w, h);
-
-  const max = Math.max(1, ...points.map(p => p.value));
-  const gap = w / Math.max(1, points.length);
-
-  ctx.strokeStyle = "#263449";
-  ctx.lineWidth = 1;
-
-  for (let i = 1; i <= 3; i++) {
-    const y = h * i / 4;
-
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(w, y);
-    ctx.stroke();
+  const left = 34 * dpr, right = 10 * dpr, top = 12 * dpr, bottom = 26 * dpr;
+  const plotW = w - left - right, plotH = h - top - bottom;
+  const max = Math.max(1, ...points.map(p => Number(p.value) || 0));
+  const niceMax = Math.ceil(max / (max <= 5 ? 1 : max <= 20 ? 5 : 10)) * (max <= 5 ? 1 : max <= 20 ? 5 : 10);
+  ctx.font = (9 * dpr) + "px Arial";
+  ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillStyle = "#718199";
+  for (let i = 0; i <= 3; i++) {
+    const y = top + plotH * i / 3;
+    ctx.strokeStyle = "#202b3b"; ctx.lineWidth = 1 * dpr;
+    ctx.beginPath(); ctx.moveTo(left, y); ctx.lineTo(w - right, y); ctx.stroke();
+    ctx.fillText(String(Math.round(niceMax * (3 - i) / 3 * 10) / 10), left - 7 * dpr, y);
   }
-
-  ctx.strokeStyle = "#39d99a";
-  ctx.lineWidth = 4;
-  ctx.beginPath();
-
-  points.forEach((point, i) => {
-    const x = gap * i + gap / 2;
-    const y = h - 25 - (point.value / max) * (h - 55);
-
-    if (i === 0) {
-      ctx.moveTo(x, y);
-    } else {
-      ctx.lineTo(x, y);
-    }
-  });
-
-  ctx.stroke();
-
-  ctx.fillStyle = "#8291a7";
-  ctx.font = "20px Arial";
-
-  points.forEach((point, i) => {
-    ctx.fillText(point.label, gap * i + 2, h - 3);
-  });
+  if (!points.length) return;
+  const coords = points.map((p, i) => ({
+    x: left + (points.length === 1 ? plotW : plotW * i / (points.length - 1)),
+    y: top + plotH - ((Number(p.value) || 0) / niceMax) * plotH
+  }));
+  const gradient = ctx.createLinearGradient(0, top, 0, top + plotH);
+  gradient.addColorStop(0, color + "55"); gradient.addColorStop(1, color + "00");
+  ctx.beginPath(); coords.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.lineTo(coords[coords.length - 1].x, top + plotH); ctx.lineTo(coords[0].x, top + plotH); ctx.closePath();
+  ctx.fillStyle = gradient; ctx.fill();
+  ctx.beginPath(); coords.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.strokeStyle = color; ctx.lineWidth = 2 * dpr; ctx.lineJoin = "round"; ctx.lineCap = "round"; ctx.stroke();
+  const last = coords[coords.length - 1];
+  ctx.beginPath(); ctx.arc(last.x, last.y, 4 * dpr, 0, Math.PI * 2); ctx.fillStyle = color; ctx.fill();
+  ctx.beginPath(); ctx.arc(last.x, last.y, 7 * dpr, 0, Math.PI * 2); ctx.strokeStyle = color + "66"; ctx.lineWidth = 2 * dpr; ctx.stroke();
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic"; ctx.fillStyle = "#718199";
+  const firstLabel = points[0].label || ""; const midLabel = points[Math.floor(points.length / 2)].label || ""; const lastLabel = points[points.length - 1].label || "";
+  ctx.fillText(firstLabel, left, h - 5 * dpr);
+  ctx.textAlign = "center"; ctx.fillText(midLabel, left + plotW / 2, h - 5 * dpr);
+  ctx.textAlign = "right"; ctx.fillText(lastLabel, left + plotW, h - 5 * dpr);
 }
 
 function inventoryHtml(obj) {
   const entries = Object.entries(obj || {});
-
-  if (!entries.length) {
-    return '<div class="empty">아이템 없음</div>';
-  }
-
-  return entries.map(([name, amount]) =>
-    '<div class="inv-row">' +
-      '<span>' + safe(name) + '</span>' +
-      '<b>' + safe(amount) + '</b>' +
-    '</div>'
-  ).join("");
+  if (!entries.length) return '<div class="empty">아이템 없음</div>';
+  return entries.map(([name, amount]) => '<div class="inv-row"><span>' + safe(name) + '</span><b>' + safe(amount) + '</b></div>').join("");
 }
 
 function accountCard(account) {
   const key = account.device + ":" + account.user_id;
   const open = expanded.has(key);
-  const statusClass = account.online ? "green" : "red";
-  const statusText = account.online ? "● Online" : "● Offline";
-
+  const normalizeItem = value => String(value).toLowerCase().replace(/[^a-z0-9]/g, "");
+  const totalFor = aliases => {
+    const wanted = aliases.map(normalizeItem);
+    const inventory = { ...(account.materials || {}), ...(account.fruits || {}) };
+    return Object.entries(inventory).reduce((sum, [name, amount]) => {
+      const normalized = normalizeItem(name);
+      return sum + (wanted.some(alias => normalized.includes(alias) || alias.includes(normalized)) ? Number(amount || 0) : 0);
+    }, 0);
+  };
+  const fins = totalFor(["Sea King's Fin", "Sea Kings Fin"]);
+  const tails = totalFor(["Hydra's Tail", "Hydras Tail"]);
+  const wraiths = totalFor(["Sea's Wraith", "Seas Wraith"]);
+  const erebus = totalFor(["Erebus Fruit"]);
+  const meta = safe(account.device || "unknown") + " · " + safe(account.sea) + "세계 · Lv " + safe(Number(account.level || 0).toLocaleString());
   return '<div class="account">' +
-    '<div class="account-top">' +
-      '<input type="checkbox" data-key="' + safe(key) + '" ' +
-        (selected.has(key) ? 'checked' : '') + '>' +
-      '<strong>' + safe(account.player) + '</strong>' +
-      '<span class="' + statusClass + '">' + statusText + '</span>' +
-      '<button data-expand="' + safe(key) + '">' +
-        (open ? '접기' : '상세 보기') + '</button>' +
-    '</div>' +
-    '<div class="account-meta">' +
-      '<span>Device: ' + safe(account.device) + '</span>' +
-      '<span>ID: ' + safe(account.user_id) + '</span>' +
-      '<span>Sea: ' + safe(account.sea) + '</span>' +
-      '<span>Level: ' + safe(account.level) + '</span>' +
-      '<span>Gems: ' + safe(account.gem) + '</span>' +
-      '<span>Beli: ' + safe(account.beli) + '</span>' +
-    '</div>' +
-    (open ?
-      '<div class="account-details">' +
-        '<div><h4>Materials</h4><div class="inventory">' +
-          inventoryHtml(account.materials) +
-        '</div></div>' +
-        '<div><h4>Fruits</h4><div class="inventory">' +
-          inventoryHtml(account.fruits) +
-        '</div></div>' +
-      '</div>' : '') +
+    '<div class="account-name" data-expand="' + safe(key) + '" style="cursor:pointer"><strong>' + safe(account.player) + '</strong><small>' + meta + '</small></div>' +
+    '<span class="account-status ' + (account.online ? 'online' : 'offline') + '">' + (account.online ? 'ONLINE' : 'OFFLINE') + '</span>' +
+    '<div class="account-item"><small>FINS</small><b>' + fins + '</b></div>' +
+    '<div class="account-item"><small>TAILS</small><b>' + tails + '</b></div>' +
+    '<div class="account-item"><small>WRAITHS</small><b>' + wraiths + '</b></div>' +
+    '<div class="account-item"><small>EREBUS</small><b>' + erebus + '</b></div>' +
+    '<div class="account-actions"><input type="checkbox" data-key="' + safe(key) + '" ' + (selected.has(key) ? 'checked' : '') + '><button data-expand="' + safe(key) + '">' + (open ? '⌄' : '›') + '</button></div>' +
+    (open ? '<div class="account-details"><div><h4>Materials · ' + safe(account.user_id) + '</h4><div class="inventory">' + inventoryHtml(account.materials) + '</div></div><div><h4>Fruits</h4><div class="inventory">' + inventoryHtml(account.fruits) + '</div></div></div>' : '') +
   '</div>';
 }
 
 function renderAccounts() {
-  const query = document.getElementById("search").value.toLowerCase();
+  const query = document.getElementById("search").value.trim().toLowerCase();
+  const matchesQuery = account => [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase().includes(query);
+  const searched = latest.filter(matchesQuery);
+  const onlineCount = searched.filter(a => a.online).length;
+  const offlineCount = searched.length - onlineCount;
+  document.getElementById("count").textContent = "전체 " + searched.length;
+  document.getElementById("allCount").textContent = searched.length;
+  document.getElementById("onlineCount").textContent = onlineCount;
+  document.getElementById("offlineCount").textContent = offlineCount;
 
-  const filtered = latest.filter(account => {
-    const text = [
-      account.player,
-      account.device,
-      account.user_id,
-      ...Object.keys(account.materials || {}),
-      ...Object.keys(account.fruits || {})
-    ].join(" ").toLowerCase();
+  const devices = [...new Set(latest.map(a => String(a.device || "unknown")))].sort((a,b) => a.localeCompare(b));
+  const deviceBox = document.getElementById("deviceTabs");
+  deviceBox.innerHTML = '<button class="tab-button ' + (activeDevice === 'all' ? 'active' : '') + '" data-device="all">전체 <b>' + searched.length + '</b></button>' + devices.map(device => {
+    const count = searched.filter(a => String(a.device || "unknown") === device).length;
+    return '<button class="tab-button ' + (activeDevice === device ? 'active' : '') + '" data-device="' + safe(device) + '">' + safe(device) + ' <b>' + count + '</b></button>';
+  }).join("");
+  document.querySelectorAll("[data-status]").forEach(btn => btn.classList.toggle("active", btn.dataset.status === activeStatus));
 
-    return text.includes(query);
-  });
-
-  const online = filtered.filter(account => account.online);
-  const offline = filtered.filter(account => !account.online);
-
-  document.getElementById("count").textContent = "전체 " + filtered.length;
-  document.getElementById("onlineCount").textContent = online.length;
-  document.getElementById("offlineCount").textContent = offline.length;
-
-  const onlineBox = document.getElementById("onlineAccounts");
-  const offlineBox = document.getElementById("offlineAccounts");
-
-  onlineBox.innerHTML = online.length
-    ? online.map(accountCard).join("")
-    : '<div class="empty">온라인 계정이 없습니다</div>';
-
-  offlineBox.innerHTML = offline.length
-    ? offline.map(accountCard).join("")
-    : '<div class="empty">보관 중인 오프라인 계정이 없습니다</div>';
-
-  [onlineBox, offlineBox].forEach(box => {
-    box.querySelectorAll("[data-key]").forEach(element => {
-      element.addEventListener("change", () => {
-        if (element.checked) selected.add(element.dataset.key);
-        else selected.delete(element.dataset.key);
-      });
-    });
-
-    box.querySelectorAll("[data-expand]").forEach(element => {
-      element.addEventListener("click", () => {
-        const key = element.dataset.expand;
-        if (expanded.has(key)) expanded.delete(key);
-        else expanded.add(key);
-        renderAccounts();
-      });
-    });
-  });
+  let visible = searched;
+  if (activeStatus === "online") visible = visible.filter(a => a.online);
+  if (activeStatus === "offline") visible = visible.filter(a => !a.online);
+  if (activeDevice !== "all") visible = visible.filter(a => String(a.device || "unknown") === activeDevice);
+  const list = document.getElementById("accountList");
+  list.innerHTML = visible.length ? visible.map(accountCard).join("") : '<div class="empty">표시할 계정이 없습니다</div>';
+  list.querySelectorAll("[data-key]").forEach(el => el.addEventListener("change", () => {
+    if (el.checked) selected.add(el.dataset.key); else selected.delete(el.dataset.key);
+  }));
+  list.querySelectorAll("[data-expand]").forEach(el => el.addEventListener("click", () => {
+    const key = el.dataset.expand;
+    if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
+    renderAccounts();
+  }));
+  deviceBox.querySelectorAll("[data-device]").forEach(el => el.addEventListener("click", () => { activeDevice = el.dataset.device; renderAccounts(); }));
 }
 
 function renderTrades(list) {
@@ -1038,6 +976,7 @@ async function update() {
     }
 
     const data = await response.json();
+    lastDashboard = data;
 
     document.getElementById("connection").textContent = "연결됨";
     document.getElementById("online").textContent = data.online;
@@ -1076,7 +1015,7 @@ async function update() {
       document.getElementById("rate-" + type).textContent =
         info.hourly.toLocaleString() + "/h";
 
-      drawChart(canvas, info.chart);
+      drawChart(canvas, info.chart, chartColors[type]);
     });
 
     latest = data.accounts;
@@ -1094,6 +1033,13 @@ document.getElementById("search").addEventListener(
   renderAccounts
 );
 
+document.getElementById("statusTabs").addEventListener("click", event => {
+  const button = event.target.closest("[data-status]");
+  if (!button) return;
+  activeStatus = button.dataset.status;
+  renderAccounts();
+});
+
 document.getElementById("selectAll").addEventListener(
   "click",
   () => {
@@ -1103,18 +1049,11 @@ document.getElementById("selectAll").addEventListener(
       .toLowerCase();
 
     latest.filter(account => {
-      const text = [
-        account.player,
-        account.device,
-        account.user_id,
-        ...Object.keys(account.materials || {}),
-        ...Object.keys(account.fruits || {})
-      ].join(" ").toLowerCase();
-
-      return text.includes(query);
-    }).forEach(account => {
-      selected.add(account.device + ":" + account.user_id);
-    });
+      const text = [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase();
+      const statusMatch = activeStatus === "all" || (activeStatus === "online" ? account.online : !account.online);
+      const deviceMatch = activeDevice === "all" || String(account.device || "unknown") === activeDevice;
+      return text.includes(query) && statusMatch && deviceMatch;
+    }).forEach(account => selected.add(account.device + ":" + account.user_id));
 
     renderAccounts();
   }
@@ -1146,6 +1085,14 @@ document.getElementById("deleteSelected").addEventListener(
     update();
   }
 );
+
+window.addEventListener("resize", () => {
+  if (!lastDashboard) return;
+  types.forEach(type => {
+    const canvas = document.getElementById("chart-" + type);
+    if (canvas) drawChart(canvas, lastDashboard.summary[type].chart, chartColors[type]);
+  });
+});
 
 update();
 setInterval(update, 2000);
