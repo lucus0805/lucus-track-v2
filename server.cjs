@@ -1,9 +1,23 @@
 const express = require("express");
+const { Pool } = require("pg");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 app.use(express.json({ limit: "1mb" }));
+
+// PostgreSQL is the permanent store. Maps below are an in-memory cache only.
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL is missing. Add it in Render Environment.");
+}
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 5,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 10000
+});
 
 const accounts = new Map();
 const trades = [];
@@ -54,6 +68,54 @@ function addPositiveDiff(target, oldObj, newObj) {
       target[key] = num(target[key]) + diff;
     }
   }
+}
+
+async function initializeDatabase() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tracker_accounts (
+      device TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      account_data JSONB NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (device, user_id)
+    )
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS tracker_trades (
+      id BIGSERIAL PRIMARY KEY,
+      trade_data JSONB NOT NULL,
+      created_at BIGINT NOT NULL
+    )
+  `);
+
+  const accountResult = await pool.query(
+    "SELECT account_data FROM tracker_accounts"
+  );
+  for (const row of accountResult.rows) {
+    const account = row.account_data;
+    if (account && account.device != null && account.user_id != null) {
+      accounts.set(String(account.device) + ":" + String(account.user_id), account);
+    }
+  }
+
+  const tradeResult = await pool.query(
+    "SELECT trade_data FROM tracker_trades ORDER BY created_at DESC, id DESC LIMIT 30"
+  );
+  trades.push(...tradeResult.rows.map(row => row.trade_data));
+
+  console.log(`[DATABASE] Loaded ${accounts.size} accounts and ${trades.length} trades`);
+}
+
+async function saveAccount(account) {
+  await pool.query(
+    `INSERT INTO tracker_accounts (device, user_id, account_data, updated_at)
+     VALUES ($1, $2, $3::jsonb, $4)
+     ON CONFLICT (device, user_id)
+     DO UPDATE SET account_data = EXCLUDED.account_data,
+                   updated_at = EXCLUDED.updated_at`,
+    [account.device, account.user_id, JSON.stringify(account), account.last_seen]
+  );
 }
 
 function prune() {
@@ -181,7 +243,7 @@ app.get("/healthz", (req, res) => {
 });
 
 // 계정 데이터 수신
-app.post("/api/track2/report", (req, res) => {
+app.post("/api/track2/report", async (req, res) => {
   try {
     const data = req.body;
 
@@ -257,6 +319,7 @@ app.post("/api/track2/report", (req, res) => {
     });
 
     prune();
+    await saveAccount(accounts.get(key));
 
     console.log("[TRACK V2] Received:", data.player, userId);
 
@@ -276,7 +339,7 @@ app.post("/api/track2/report", (req, res) => {
 });
 
 // 거래 기록 수신용 API
-app.post("/api/track2/trade", (req, res) => {
+app.post("/api/track2/trade", async (req, res) => {
   const data = req.body || {};
 
   if (!data.from || !data.to || !data.items) {
@@ -297,9 +360,23 @@ app.post("/api/track2/trade", (req, res) => {
     trades.pop();
   }
 
-  res.json({
-    success: true
-  });
+  try {
+    await pool.query(
+      "INSERT INTO tracker_trades (trade_data, created_at) VALUES ($1::jsonb, $2)",
+      [JSON.stringify(trades[0]), trades[0].time]
+    );
+    await pool.query(`
+      DELETE FROM tracker_trades
+      WHERE id NOT IN (
+        SELECT id FROM tracker_trades ORDER BY created_at DESC, id DESC LIMIT 30
+      )
+    `);
+  } catch (error) {
+    console.error("[DATABASE] Trade save failed:", error);
+    return res.status(500).json({ success: false, error: "Trade save failed" });
+  }
+
+  res.json({ success: true });
 });
 
 // 계정 목록
@@ -360,7 +437,7 @@ app.get("/api/track2/dashboard", (req, res) => {
 });
 
 // 계정 삭제
-app.post("/api/track2/accounts/delete", (req, res) => {
+app.post("/api/track2/accounts/delete", async (req, res) => {
   const keys = Array.isArray(req.body?.keys)
     ? req.body.keys
     : [];
@@ -373,10 +450,24 @@ app.post("/api/track2/accounts/delete", (req, res) => {
     }
   }
 
-  res.json({
-    success: true,
-    deleted
-  });
+  try {
+    for (const key of keys) {
+      const value = String(key);
+      const splitAt = value.lastIndexOf(":");
+      if (splitAt < 0) continue;
+      const device = value.slice(0, splitAt);
+      const userId = value.slice(splitAt + 1);
+      await pool.query(
+        "DELETE FROM tracker_accounts WHERE device = $1 AND user_id = $2",
+        [device, userId]
+      );
+    }
+  } catch (error) {
+    console.error("[DATABASE] Account delete failed:", error);
+    return res.status(500).json({ success: false, error: "Account delete failed" });
+  }
+
+  res.json({ success: true, deleted });
 });
 
 // 대시보드
@@ -1127,6 +1218,16 @@ setInterval(update, 2000);
 </html>`);
 });
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log("Lucus Track V2 running on port " + PORT);
-});
+async function startServer() {
+  try {
+    await initializeDatabase();
+    app.listen(PORT, "0.0.0.0", () => {
+      console.log("Lucus Track V2 running on port " + PORT);
+    });
+  } catch (error) {
+    console.error("[DATABASE] Startup failed:", error);
+    process.exit(1);
+  }
+}
+
+startServer();
