@@ -796,8 +796,7 @@ button:hover {
   <div class="toolbar">
     <div>
       <h2>계정</h2>
-      <div class="desc">행을 누르면 전체 인벤토리 · Device 탭으로 계정 분리 · 오프라인 계정도 계속 보관</div>
-      <span class="pill" id="count">전체 0</span>
+      <div class="desc">행을 누르면 전체 인벤토리 · 디바이스별 계정 표시 · 오프라인 계정도 계속 보관</div>
     </div>
     <div>
       <button id="selectAll">보이는 계정 전체 선택</button>
@@ -809,7 +808,6 @@ button:hover {
     <button class="tab-button" data-status="online">온라인 <b id="onlineCount">0</b></button>
     <button class="tab-button" data-status="offline">오프라인 <b id="offlineCount">0</b></button>
   </div>
-  <div class="account-tabs" id="deviceTabs"></div>
   <div class="account-list" id="accountList"><div class="empty">계정 수집 중...</div></div>
 </section>
 
@@ -822,7 +820,6 @@ let latest = [];
 let selected = new Set();
 let expanded = new Set();
 let activeStatus = "all";
-let activeDevice = "all";
 let lastDashboard = null;
 
 const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
@@ -893,7 +890,10 @@ function accountCard(account) {
   const tails = totalFor(["Hydra's Tail", "Hydras Tail"]);
   const wraiths = totalFor(["Sea's Wraith", "Seas Wraith"]);
   const erebus = totalFor(["Erebus Fruit"]);
-  const meta = safe(account.device || "unknown") + " · " + safe(account.sea) + "세계 · Lv " + safe(Number(account.level || 0).toLocaleString());
+  const devices = [...new Set(latest.map(a => String(a.device || "unknown")))].sort((a, b) => a.localeCompare(b));
+  const deviceIndex = devices.indexOf(String(account.device || "unknown"));
+  const deviceName = deviceIndex >= 0 ? "farm" + (deviceIndex + 1) : "farm1";
+  const meta = safe(deviceName) + " · " + safe(account.sea) + "세계 · Lv " + safe(Number(account.level || 0).toLocaleString());
   return '<div class="account">' +
     '<div class="account-name" data-expand="' + safe(key) + '" style="cursor:pointer"><strong>' + safe(account.player) + '</strong><small>' + meta + '</small></div>' +
     '<span class="account-status ' + (account.online ? 'online' : 'offline') + '">' + (account.online ? 'ONLINE' : 'OFFLINE') + '</span>' +
@@ -912,23 +912,15 @@ function renderAccounts() {
   const searched = latest.filter(matchesQuery);
   const onlineCount = searched.filter(a => a.online).length;
   const offlineCount = searched.length - onlineCount;
-  document.getElementById("count").textContent = "전체 " + searched.length;
   document.getElementById("allCount").textContent = searched.length;
   document.getElementById("onlineCount").textContent = onlineCount;
   document.getElementById("offlineCount").textContent = offlineCount;
 
-  const devices = [...new Set(latest.map(a => String(a.device || "unknown")))].sort((a,b) => a.localeCompare(b));
-  const deviceBox = document.getElementById("deviceTabs");
-  deviceBox.innerHTML = '<button class="tab-button ' + (activeDevice === 'all' ? 'active' : '') + '" data-device="all">전체 <b>' + searched.length + '</b></button>' + devices.map(device => {
-    const count = searched.filter(a => String(a.device || "unknown") === device).length;
-    return '<button class="tab-button ' + (activeDevice === device ? 'active' : '') + '" data-device="' + safe(device) + '">' + safe(device) + ' <b>' + count + '</b></button>';
-  }).join("");
   document.querySelectorAll("[data-status]").forEach(btn => btn.classList.toggle("active", btn.dataset.status === activeStatus));
 
   let visible = searched;
   if (activeStatus === "online") visible = visible.filter(a => a.online);
   if (activeStatus === "offline") visible = visible.filter(a => !a.online);
-  if (activeDevice !== "all") visible = visible.filter(a => String(a.device || "unknown") === activeDevice);
   const list = document.getElementById("accountList");
   list.innerHTML = visible.length ? visible.map(accountCard).join("") : '<div class="empty">표시할 계정이 없습니다</div>';
   list.querySelectorAll("[data-key]").forEach(el => el.addEventListener("change", () => {
@@ -939,7 +931,6 @@ function renderAccounts() {
     if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
     renderAccounts();
   }));
-  deviceBox.querySelectorAll("[data-device]").forEach(el => el.addEventListener("click", () => { activeDevice = el.dataset.device; renderAccounts(); }));
 }
 
 function renderTrades(list) {
@@ -1051,8 +1042,7 @@ document.getElementById("selectAll").addEventListener(
     latest.filter(account => {
       const text = [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase();
       const statusMatch = activeStatus === "all" || (activeStatus === "online" ? account.online : !account.online);
-      const deviceMatch = activeDevice === "all" || String(account.device || "unknown") === activeDevice;
-      return text.includes(query) && statusMatch && deviceMatch;
+      return text.includes(query) && statusMatch;
     }).forEach(account => selected.add(account.device + ":" + account.user_id));
 
     renderAccounts();
