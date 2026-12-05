@@ -9,7 +9,6 @@ const accounts = new Map();
 const trades = [];
 
 const HISTORY_MS = 6 * 60 * 60 * 1000;
-const OFFLINE_DELETE_MS = 6 * 60 * 60 * 1000;
 
 const TRACKED = {
   FINS: ["sea king's fin", "sea kings fin"],
@@ -60,13 +59,9 @@ function addPositiveDiff(target, oldObj, newObj) {
 function prune() {
   const now = Date.now();
 
-  for (const [key, account] of accounts) {
-    if (now - account.last_seen > OFFLINE_DELETE_MS) {
-      accounts.delete(key);
-      continue;
-    }
-
-    account.history = account.history.filter(
+  // Offline accounts are retained. Only old history entries are trimmed.
+  for (const account of accounts.values()) {
+    account.history = (account.history || []).filter(
       entry => now - entry.time <= HISTORY_MS
     );
   }
@@ -816,8 +811,7 @@ button:hover {
     <div>
       <h2>계정</h2>
       <div class="desc">
-        행을 누르면 전체 인벤토리 · device 별도 관리 ·
-        6시간 이상 오프라인 자동 제거
+        오프라인 계정은 자동 삭제하지 않고 계속 보관합니다.
       </div>
       <span class="pill" id="count">전체 0</span>
     </div>
@@ -831,8 +825,14 @@ button:hover {
     </div>
   </div>
 
-  <div class="account-list" id="accounts">
-    <div class="empty">데이터 수집 중...</div>
+  <h3 style="margin:20px 0 8px;color:#39d99a">● Online Accounts <span class="pill" id="onlineCount">0</span></h3>
+  <div class="account-list" id="onlineAccounts">
+    <div class="empty">온라인 계정 수집 중...</div>
+  </div>
+
+  <h3 style="margin:24px 0 8px;color:#ff7777">● Offline Accounts <span class="pill" id="offlineCount">0</span></h3>
+  <div class="account-list" id="offlineAccounts">
+    <div class="empty">오프라인 계정 없음</div>
   </div>
 </section>
 
@@ -917,11 +917,43 @@ function inventoryHtml(obj) {
   ).join("");
 }
 
+function accountCard(account) {
+  const key = account.device + ":" + account.user_id;
+  const open = expanded.has(key);
+  const statusClass = account.online ? "green" : "red";
+  const statusText = account.online ? "● Online" : "● Offline";
+
+  return '<div class="account">' +
+    '<div class="account-top">' +
+      '<input type="checkbox" data-key="' + safe(key) + '" ' +
+        (selected.has(key) ? 'checked' : '') + '>' +
+      '<strong>' + safe(account.player) + '</strong>' +
+      '<span class="' + statusClass + '">' + statusText + '</span>' +
+      '<button data-expand="' + safe(key) + '">' +
+        (open ? '접기' : '상세 보기') + '</button>' +
+    '</div>' +
+    '<div class="account-meta">' +
+      '<span>Device: ' + safe(account.device) + '</span>' +
+      '<span>ID: ' + safe(account.user_id) + '</span>' +
+      '<span>Sea: ' + safe(account.sea) + '</span>' +
+      '<span>Level: ' + safe(account.level) + '</span>' +
+      '<span>Gems: ' + safe(account.gem) + '</span>' +
+      '<span>Beli: ' + safe(account.beli) + '</span>' +
+    '</div>' +
+    (open ?
+      '<div class="account-details">' +
+        '<div><h4>Materials</h4><div class="inventory">' +
+          inventoryHtml(account.materials) +
+        '</div></div>' +
+        '<div><h4>Fruits</h4><div class="inventory">' +
+          inventoryHtml(account.fruits) +
+        '</div></div>' +
+      '</div>' : '') +
+  '</div>';
+}
+
 function renderAccounts() {
-  const query = document
-    .getElementById("search")
-    .value
-    .toLowerCase();
+  const query = document.getElementById("search").value.toLowerCase();
 
   const filtered = latest.filter(account => {
     const text = [
@@ -935,92 +967,39 @@ function renderAccounts() {
     return text.includes(query);
   });
 
-  document.getElementById("count").textContent =
-    "전체 " + filtered.length;
+  const online = filtered.filter(account => account.online);
+  const offline = filtered.filter(account => !account.online);
 
-  const box = document.getElementById("accounts");
+  document.getElementById("count").textContent = "전체 " + filtered.length;
+  document.getElementById("onlineCount").textContent = online.length;
+  document.getElementById("offlineCount").textContent = offline.length;
 
-  if (!filtered.length) {
-    box.innerHTML =
-      '<div class="empty">조건에 맞는 계정이 없습니다</div>';
-    return;
-  }
+  const onlineBox = document.getElementById("onlineAccounts");
+  const offlineBox = document.getElementById("offlineAccounts");
 
-  box.innerHTML = filtered.map(account => {
-    const key = account.device + ":" + account.user_id;
-    const open = expanded.has(key);
+  onlineBox.innerHTML = online.length
+    ? online.map(accountCard).join("")
+    : '<div class="empty">온라인 계정이 없습니다</div>';
 
-    return `
-      <div class="account">
-        <div class="account-top">
-          <input
-            type="checkbox"
-            data-key="${safe(key)}"
-            ${selected.has(key) ? "checked" : ""}
-          >
+  offlineBox.innerHTML = offline.length
+    ? offline.map(accountCard).join("")
+    : '<div class="empty">보관 중인 오프라인 계정이 없습니다</div>';
 
-          <strong>${safe(account.player)}</strong>
-
-          <span class="${account.online ? "green" : "red"}">
-            ${account.online ? "● Online" : "● Offline"}
-          </span>
-
-          <button data-expand="${safe(key)}">
-            ${open ? "접기" : "상세 보기"}
-          </button>
-        </div>
-
-        <div class="account-meta">
-          <span>Device: ${safe(account.device)}</span>
-          <span>ID: ${safe(account.user_id)}</span>
-          <span>Sea: ${safe(account.sea)}</span>
-          <span>Level: ${safe(account.level)}</span>
-          <span>Gems: ${safe(account.gem)}</span>
-          <span>Beli: ${safe(account.beli)}</span>
-        </div>
-
-        ${open ? `
-          <div class="account-details">
-            <div>
-              <h4>Materials</h4>
-              <div class="inventory">
-                ${inventoryHtml(account.materials)}
-              </div>
-            </div>
-
-            <div>
-              <h4>Fruits</h4>
-              <div class="inventory">
-                ${inventoryHtml(account.fruits)}
-              </div>
-            </div>
-          </div>
-        ` : ""}
-      </div>
-    `;
-  }).join("");
-
-  box.querySelectorAll("[data-key]").forEach(element => {
-    element.addEventListener("change", () => {
-      if (element.checked) {
-        selected.add(element.dataset.key);
-      } else {
-        selected.delete(element.dataset.key);
-      }
+  [onlineBox, offlineBox].forEach(box => {
+    box.querySelectorAll("[data-key]").forEach(element => {
+      element.addEventListener("change", () => {
+        if (element.checked) selected.add(element.dataset.key);
+        else selected.delete(element.dataset.key);
+      });
     });
-  });
 
-  box.querySelectorAll("[data-expand]").forEach(element => {
-    element.addEventListener("click", () => {
-      const key = element.dataset.expand;
-
-      if (expanded.has(key)) {
-        expanded.delete(key);
-      } else {
-        expanded.add(key);
-      }
-
-      renderAccounts();
+    box.querySelectorAll("[data-expand]").forEach(element => {
+      element.addEventListener("click", () => {
+        const key = element.dataset.expand;
+        if (expanded.has(key)) expanded.delete(key);
+        else expanded.add(key);
+        renderAccounts();
+      });
     });
   });
 }
@@ -1029,31 +1008,21 @@ function renderTrades(list) {
   const box = document.getElementById("trades");
 
   if (!list.length) {
-    box.innerHTML =
-      '<div class="empty">거래 데이터 대기 중...</div>';
+    box.innerHTML = '<div class="empty">거래 데이터 대기 중...</div>';
     return;
   }
 
   box.innerHTML = list.map(trade => {
     const date = new Date(trade.time);
 
-    return `
-      <div class="trade">
-        <div class="time">
-          ${date.toLocaleTimeString("ko-KR")}
-        </div>
-
-        <div class="items">
-          ${safe(trade.from)} → ${safe(trade.to)}
-          <br>
-          ${safe(trade.items)}
-        </div>
-
-        <div class="to">
-          ${date.toLocaleDateString("ko-KR")}
-        </div>
-      </div>
-    `;
+    return '<div class="trade">' +
+      '<div class="time">' + safe(date.toLocaleTimeString("ko-KR")) + '</div>' +
+      '<div class="items">' +
+        safe(trade.from) + ' → ' + safe(trade.to) + '<br>' +
+        safe(trade.items) +
+      '</div>' +
+      '<div class="to">' + safe(date.toLocaleDateString("ko-KR")) + '</div>' +
+    '</div>';
   }).join("");
 }
 
@@ -1073,6 +1042,7 @@ async function update() {
     document.getElementById("connection").textContent = "연결됨";
     document.getElementById("online").textContent = data.online;
     document.getElementById("total").textContent = data.total;
+    document.getElementById("offline").textContent = data.total - data.online;
 
     document.getElementById("updated").textContent =
       new Date(data.updated).toLocaleTimeString("ko-KR");
@@ -1091,13 +1061,12 @@ async function update() {
 
         card.className = "chart";
 
-        card.innerHTML = `
-          <div class="chart-head">
-            <span>${type}</span>
-            <b id="rate-${type}">0/h</b>
-          </div>
-          <canvas id="${canvasId}"></canvas>
-        `;
+        card.innerHTML =
+          '<div class="chart-head">' +
+            '<span>' + type + '</span>' +
+            '<b id="rate-' + type + '">0/h</b>' +
+          '</div>' +
+          '<canvas id="' + canvasId + '"></canvas>';
 
         document.getElementById("charts").appendChild(card);
 
