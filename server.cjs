@@ -925,7 +925,9 @@ function renderAccounts() {
   list.innerHTML = visible.length ? visible.map(accountCard).join("") : '<div class="empty">표시할 계정이 없습니다</div>';
   list.querySelectorAll("[data-key]").forEach(el => el.addEventListener("change", () => {
     if (el.checked) selected.add(el.dataset.key); else selected.delete(el.dataset.key);
+    updateSelectAllButton();
   }));
+  updateSelectAllButton();
   list.querySelectorAll("[data-expand]").forEach(el => el.addEventListener("click", () => {
     const key = el.dataset.expand;
     if (expanded.has(key)) expanded.delete(key); else expanded.add(key);
@@ -1031,23 +1033,56 @@ document.getElementById("statusTabs").addEventListener("click", event => {
   renderAccounts();
 });
 
-document.getElementById("selectAll").addEventListener(
-  "click",
-  () => {
-    const query = document
-      .getElementById("search")
-      .value
-      .toLowerCase();
+function getVisibleAccounts() {
+  const query = document.getElementById("search").value.trim().toLowerCase();
 
-    latest.filter(account => {
-      const text = [account.player, account.device, account.user_id, ...Object.keys(account.materials || {}), ...Object.keys(account.fruits || {})].join(" ").toLowerCase();
-      const statusMatch = activeStatus === "all" || (activeStatus === "online" ? account.online : !account.online);
-      return text.includes(query) && statusMatch;
-    }).forEach(account => selected.add(account.device + ":" + account.user_id));
+  return latest.filter(account => {
+    const text = [
+      account.player,
+      account.device,
+      account.user_id,
+      ...Object.keys(account.materials || {}),
+      ...Object.keys(account.fruits || {})
+    ].join(" ").toLowerCase();
 
-    renderAccounts();
-  }
-);
+    const statusMatch =
+      activeStatus === "all" ||
+      (activeStatus === "online" ? account.online : !account.online);
+
+    return text.includes(query) && statusMatch;
+  });
+}
+
+function updateSelectAllButton() {
+  const button = document.getElementById("selectAll");
+  if (!button) return;
+
+  const visible = getVisibleAccounts();
+  const allVisibleSelected = visible.length > 0 && visible.every(account =>
+    selected.has(account.device + ":" + account.user_id)
+  );
+
+  button.textContent = allVisibleSelected
+    ? "보이는 계정 전체 선택 취소"
+    : "보이는 계정 전체 선택";
+}
+
+document.getElementById("selectAll").addEventListener("click", () => {
+  const visible = getVisibleAccounts();
+  if (!visible.length) return;
+
+  const allVisibleSelected = visible.every(account =>
+    selected.has(account.device + ":" + account.user_id)
+  );
+
+  visible.forEach(account => {
+    const key = account.device + ":" + account.user_id;
+    if (allVisibleSelected) selected.delete(key);
+    else selected.add(key);
+  });
+
+  renderAccounts();
+});
 
 document.getElementById("deleteSelected").addEventListener(
   "click",
