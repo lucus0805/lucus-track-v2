@@ -1,4 +1,6 @@
 const express = require("express");
+const fs = require("fs");
+const path = require("path");
 const { Pool } = require("pg");
 
 const app = express();
@@ -487,7 +489,7 @@ const TRADE_DEFAULTS = {
   trade_cooldown_sec: Math.max(0, Number(process.env.TRADE_COOLDOWN_SEC) || 12),
   put_delay_sec: Math.max(0.05, Number(process.env.TRADE_PUT_DELAY_SEC) || 0.12),
   invite_interval: Math.max(1, Number(process.env.TRADE_INVITE_INTERVAL) || 15),
-  farm_url: process.env.TRADE_FARM_URL || "",
+  farm_url: process.env.TRADE_FARM_URL || "https://lucus-track-v2.onrender.com/shop/kl_hop_farm.lua",
   job_id: process.env.TRADE_JOB_ID || "lucus-hub",
   notify_receiver_done: process.env.TRADE_NOTIFY_RECEIVER_DONE === "true",
   notify_sender_done: process.env.TRADE_NOTIFY_SENDER_DONE !== "false",
@@ -628,6 +630,17 @@ app.get("/api/stock/counts", (req, res) => {
   );
   if (!account) return res.json({ connected: false, items: {} });
   res.json({ connected: true, items: account.fruits || {} });
+});
+
+// Serve the original farming script for the trade loader's post-trade restart.
+app.get("/shop/kl_hop_farm.lua", (req, res) => {
+  try {
+    const farmScript = fs.readFileSync(path.join(__dirname, "shop", "kl_hop_farm.lua"), "utf8");
+    res.type("text/plain; charset=utf-8").send(farmScript);
+  } catch (error) {
+    console.error("[FARM SCRIPT] read failed:", error);
+    res.status(404).type("text/plain").send("Farm script not found");
+  }
 });
 
 // Small local coordination module: vending is deliberately disabled; farm lock is a no-op.
