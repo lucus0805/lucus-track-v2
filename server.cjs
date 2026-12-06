@@ -1469,7 +1469,7 @@ window.addEventListener("resize", () => {
 });
 
 update();
-setInterval(update, 2000);
+setInterval(update, 5000);
 </script>
 
 </body>
