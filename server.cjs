@@ -55,6 +55,9 @@ function normalize(value) {
     .replace(/[^a-z0-9]/g, "");
 }
 
+// Record signed inventory changes. Positive = gained, negative = spent/transferred out.
+// Summing these across all tracked accounts prevents a transfer between accounts
+// from being permanently counted as newly farmed stock.
 function addPositiveDiff(target, oldObj, newObj) {
   const keys = new Set([
     ...Object.keys(oldObj || {}),
@@ -62,10 +65,12 @@ function addPositiveDiff(target, oldObj, newObj) {
   ]);
 
   for (const key of keys) {
-    const diff = num(newObj?.[key]) - num(oldObj?.[key]);
+    const before = num(oldObj?.[key]);
+    const after = num(newObj?.[key]);
+    const diff = after - before;
 
-    if (diff > 0) {
-      target[key] = num(target[key]) + diff;
+    if (diff !== 0) {
+      target[key] = diff;
     }
   }
 }
@@ -118,22 +123,25 @@ async function saveAccount(account) {
   );
 }
 
-function prune() {
+let lastPruneAt = 0;
+const PRUNE_INTERVAL_MS = 60 * 1000;
+
+function prune(force = false) {
   const now = Date.now();
+  if (!force && now - lastPruneAt < PRUNE_INTERVAL_MS) return;
+  lastPruneAt = now;
 
   // Offline accounts are retained. Only old history entries are trimmed.
   for (const account of accounts.values()) {
     account.history = (account.history || []).filter(
-      entry => now - entry.time <= HISTORY_MS
+      entry => now - Number(entry.time || 0) <= HISTORY_MS
     );
   }
 
-  while (trades.length > 30) {
-    trades.pop();
-  }
+  while (trades.length > 30) trades.pop();
 
   for (let i = trades.length - 1; i >= 0; i--) {
-    if (now - trades[i].time > HISTORY_MS) {
+    if (now - Number(trades[i].time || 0) > HISTORY_MS) {
       trades.splice(i, 1);
     }
   }
@@ -174,29 +182,26 @@ function trackedGains(accountList, type, since) {
   let total = 0;
 
   for (const account of accountList) {
-    for (const entry of account.history) {
-      if (entry.time < since) continue;
+    for (const entry of account.history || []) {
+      // Ignore old positive-only records. They cannot be corrected retroactively.
+      if (entry.deltaVersion !== 2 || Number(entry.time) < since) continue;
 
       const inventory = {
-        ...entry.materials,
-        ...entry.fruits
+        ...(entry.materials || {}),
+        ...(entry.fruits || {})
       };
 
       for (const [name, amount] of Object.entries(inventory)) {
         const normalized = normalize(name);
-
-        if (
-          aliases.some(alias =>
-            normalized.includes(alias) || alias.includes(normalized)
-          )
-        ) {
-          total += num(amount);
+        if (aliases.some(alias => normalized.includes(alias) || alias.includes(normalized))) {
+          total += Number(amount) || 0;
         }
       }
     }
   }
 
-  return total;
+  // This dashboard reports net stock growth, never a negative hourly farm rate.
+  return Math.max(0, Math.round(total));
 }
 
 function hourlyChart(accountList, type) {
@@ -209,17 +214,27 @@ function hourlyChart(accountList, type) {
 
   for (const account of accountList) {
     for (const entry of account.history || []) {
-      if (entry.time < windowStart || entry.time > now) continue;
-      const inventory = { ...entry.materials, ...entry.fruits };
-      let gained = 0;
+      const entryTime = Number(entry.time) || 0;
+      if (entry.deltaVersion !== 2 || entryTime < windowStart || entryTime > now) continue;
+
+      const inventory = {
+        ...(entry.materials || {}),
+        ...(entry.fruits || {})
+      };
+      let delta = 0;
+
       for (const [name, amount] of Object.entries(inventory)) {
         const normalized = normalize(name);
         if (aliases.some(alias => normalized.includes(alias) || alias.includes(normalized))) {
-          gained += num(amount);
+          delta += Number(amount) || 0;
         }
       }
-      const index = Math.min(bucketCount - 1, Math.floor((entry.time - windowStart) / bucketSize));
-      buckets[index] += gained;
+
+      const index = Math.min(
+        bucketCount - 1,
+        Math.floor((entryTime - windowStart) / bucketSize)
+      );
+      buckets[index] += delta;
     }
   }
 
@@ -228,8 +243,11 @@ function hourlyChart(accountList, type) {
     running += amount;
     const time = new Date(windowStart + (index + 1) * bucketSize);
     return {
-      label: time.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }),
-      value: running
+      label: time.toLocaleTimeString("ko-KR", {
+        hour: "2-digit",
+        minute: "2-digit"
+      }),
+      value: Math.max(0, Math.round(running))
     };
   });
 }
@@ -266,16 +284,16 @@ app.post("/api/track2/report", async (req, res) => {
 
     const historyEntry = {
       time: now,
+      deltaVersion: 2,
       gem: 0,
       beli: 0,
       materials: {},
       fruits: {}
     };
 
-    let history = [];
+    let history = previous ? (previous.history || []).slice() : [];
 
     if (previous) {
-      history = previous.history;
 
       historyEntry.gem = Math.max(
         0,
@@ -299,7 +317,14 @@ app.post("/api/track2/report", async (req, res) => {
         fruits
       );
 
-      history.push(historyEntry);
+      const hasChange =
+        historyEntry.gem !== 0 ||
+        historyEntry.beli !== 0 ||
+        Object.keys(historyEntry.materials).length > 0 ||
+        Object.keys(historyEntry.fruits).length > 0;
+
+      // Empty polling snapshots do not need to be stored in PostgreSQL.
+      if (hasChange) history.push(historyEntry);
     }
 
     accounts.set(key, {
@@ -400,6 +425,7 @@ app.get("/api/track2/accounts", (req, res) => {
 
 // 대시보드 데이터
 app.get("/api/track2/dashboard", (req, res) => {
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   prune();
 
   const accountList = Array.from(accounts.values());
@@ -1469,7 +1495,7 @@ window.addEventListener("resize", () => {
 });
 
 update();
-setInterval(update, 5000);
+setInterval(update, 10000);
 </script>
 
 </body>
