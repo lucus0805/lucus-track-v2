@@ -1087,7 +1087,18 @@ local function runSender()
 		end
 
 		local ok = runOneTrade(target, batch)
-		if not ok then
+		if ok then
+			-- TradeSuccess can arrive slightly before the local inventory JSON updates.
+			-- Check immediately after each completed trade so an empty sender does not
+			-- sit in the receiver's server through another trade cooldown.
+			local syncDeadline = os.clock() + 6
+			repeat
+				if not hasTradableWork() then
+					return finishSenderToFarm("inventory empty after trade")
+				end
+				task.wait(0.2)
+			until os.clock() >= syncDeadline or not getgenv().klTradeRunning
+		elseif not ok then
 			task.wait(LOOP_TICK)
 		end
 	end
