@@ -15,7 +15,7 @@ local function getReceiverName()
     if type(cfg) == "table" and type(cfg.Receiver) == "string" and cfg.Receiver ~= "" then
         return cfg.Receiver
     end
-    return "ZelioRx"
+    return "djore_123"
 end
 
 local isReceiver = player and player.Name:lower() == getReceiverName():lower()
