@@ -137,7 +137,7 @@ local playerGui = player:WaitForChild("PlayerGui")
 
 local ENTER_RETRY_SECONDS = 4
 local LOADING_GUI_GRACE = 25
-local TRADE_TIMEOUT = 90
+local TRADE_TIMEOUT = 30
 local READY_RETRY_SECONDS = 0.8
 local ANTI_AFK_JUMP_SECONDS = 60
 local LOOP_TICK = 0.08
