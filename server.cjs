@@ -540,7 +540,7 @@ app.use(express.text({
 }));
 
 const TRADE_DEFAULTS = {
-  receiver: process.env.TRADE_RECEIVER || "ZelioRx",
+receiver: process.env.TRADE_RECEIVER || "djore_123",
   trade_all: process.env.TRADE_ALL !== "false",
   items: [],
   max_slots: Math.min(
