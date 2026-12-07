@@ -199,6 +199,7 @@ function trackedGains(accountList, type, since) {
   let total = 0;
 
   for (const account of accountList) {
+    if (String(account.player || "").toLowerCase() === TRADE_DEFAULTS.receiver.toLowerCase()) continue;
     for (const entry of account.history || []) {
       // Ignore old positive-only records. They cannot be corrected retroactively.
       if (entry.deltaVersion !== 2 || Number(entry.time) < since) continue;
@@ -216,13 +217,13 @@ function trackedGains(accountList, type, since) {
             normalized.includes(alias) || alias.includes(normalized)
           )
         ) {
-          total += Number(amount) || 0;
+          total += Math.max(0, Number(amount) || 0);
         }
       }
     }
   }
 
-  // This dashboard reports net stock growth, never a negative hourly farm rate.
+  // Count positive inventory changes on farming accounts only.
   return Math.max(0, Math.round(total));
 }
 
@@ -235,6 +236,7 @@ function hourlyChart(accountList, type) {
   const buckets = Array(bucketCount).fill(0);
 
   for (const account of accountList) {
+    if (String(account.player || "").toLowerCase() === TRADE_DEFAULTS.receiver.toLowerCase()) continue;
     for (const entry of account.history || []) {
       const entryTime = Number(entry.time) || 0;
 
@@ -259,7 +261,7 @@ function hourlyChart(accountList, type) {
             normalized.includes(alias) || alias.includes(normalized)
           )
         ) {
-          delta += Number(amount) || 0;
+          delta += Math.max(0, Number(amount) || 0);
         }
       }
 
@@ -1437,7 +1439,7 @@ button:hover {
 <section class="panel">
   <h2>시간당 채굴량</h2>
   <div class="desc">
-    최근 6시간 · 활성 계정 합산 · 1시간 단위
+    최근 6시간 누적 획득량 · 회수 계정 제외 · 최근 1시간 획득량 표시
   </div>
   <div class="charts" id="charts"></div>
 </section>
