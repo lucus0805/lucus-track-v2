@@ -152,15 +152,16 @@ local failedNames = (type(getgenv().klTradeSkipNames) == "table" and getgenv().k
 getgenv().klTradeSkipNames = failedNames
 
 local UNTRADABLE = {
-	candy = true,
-	["fate book"] = true,
-	["fortune tales"] = true,
-	["gold key"] = true,
-	["silver key"] = true,
-	["copper key"] = true,
-	map = true,
-	none = true,
-	["chronicles lore"] = true,
+    candy = true,
+    ["cursed candy"] = true,
+    ["fate book"] = true,
+    ["fortune tales"] = true,
+    ["gold key"] = true,
+    ["silver key"] = true,
+    ["copper key"] = true,
+    map = true,
+    none = true,
+    ["chronicles lore"] = true,
 }
 
 local function num(value)
