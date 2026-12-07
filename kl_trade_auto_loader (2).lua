@@ -1030,8 +1030,9 @@ local function runOneTrade(target, batch)
 			and os.clock() - startedAt < TRADE_TIMEOUT
 		do
 			if not filled then
-				filled, fillErr = fillBatch(batch)
-			end
+    log("Trade fill failed: " .. tostring(fillErr))
+    break
+end
 			if filled and not tradeState.ready.mine and os.clock() - lastReadyAt >= READY_RETRY_SECONDS then
 				lastReadyAt = os.clock()
 				pcall(pressReady)
