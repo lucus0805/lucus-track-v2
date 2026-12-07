@@ -485,11 +485,17 @@ app.get("/api/track2/accounts", (req, res) => {
 });
 
 // 대시보드 데이터
+let dashboardCache = null;
+const DASHBOARD_CACHE_MS = 3000;
 app.get("/api/track2/dashboard", (req, res) => {
   res.set(
     "Cache-Control",
     "no-store, no-cache, must-revalidate, proxy-revalidate"
   );
+
+  if (dashboardCache && Date.now() - dashboardCache.time < DASHBOARD_CACHE_MS) {
+    return res.type("application/json").send(dashboardCache.body);
+  }
 
   prune();
 
@@ -510,7 +516,7 @@ app.get("/api/track2/dashboard", (req, res) => {
     };
   }
 
-  res.json({
+  const payload = {
     success: true,
     total: accountList.length,
     online: accountList.filter(
@@ -526,7 +532,9 @@ app.get("/api/track2/dashboard", (req, res) => {
     })),
 
     trades: trades.slice(0, 30)
-  });
+  };
+  dashboardCache = { time: now, body: JSON.stringify(payload) };
+  res.type("application/json").send(dashboardCache.body);
 });
 
 // 계정 삭제
@@ -539,6 +547,7 @@ app.post("/api/track2/accounts/delete", async (req, res) => {
 
   for (const key of keys) {
     if (accounts.delete(String(key))) {
+      dashboardCache = null;
       deleted++;
     }
   }
@@ -2030,7 +2039,10 @@ function renderTrades(list) {
   }).join("");
 }
 
+let updateInProgress = false;
 async function update() {
+  if (updateInProgress) return;
+  updateInProgress = true;
   try {
     const response = await fetch(
       "/api/track2/dashboard",
@@ -2108,6 +2120,8 @@ async function update() {
 
     document.getElementById("connection").textContent =
       "연결 오류";
+  } finally {
+    updateInProgress = false;
   }
 }
 
