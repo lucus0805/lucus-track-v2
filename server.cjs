@@ -24,7 +24,7 @@ const accounts = new Map();
 const trades = [];
 
 const HISTORY_MS = 6 * 60 * 60 * 1000;
-const ONLINE_THRESHOLD_MS = 35000;
+const ONLINE_THRESHOLD_MS = 60000;
 
 const TRACKED = {
   FINS: ["sea king's fin", "sea kings fin"],
