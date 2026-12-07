@@ -194,103 +194,50 @@ function trackedAmount(accountList, type) {
   return total;
 }
 
-function trackedGains(accountList, type, since) {
-  const aliases = TRACKED[type].map(normalize);
-  let total = 0;
-
+// Aggregate all four materials in a single history pass.
+function dashboardSummary(accountList, now) {
+  const types = Object.keys(TRACKED);
+  const aliases = types.map(type => TRACKED[type].map(normalize));
+  const matches = new Map();
+  function matching(name) {
+    if (!matches.has(name)) {
+      const n = normalize(name);
+      matches.set(name, aliases.map((list, i) => list.some(a => n.includes(a) || a.includes(n)) ? i : -1).filter(i => i >= 0));
+    }
+    return matches.get(name);
+  }
+  const start = now - HISTORY_MS;
+  const since = now - 3600000;
+  const size = HISTORY_MS / 36;
+  const totals = types.map(() => 0);
+  const gains = types.map(() => 0);
+  const buckets = types.map(() => Array(36).fill(0));
+  const receiver = TRADE_DEFAULTS.receiver.toLowerCase();
   for (const account of accountList) {
-    if (String(account.player || "").toLowerCase() === TRADE_DEFAULTS.receiver.toLowerCase()) continue;
+    for (const [name, amount] of Object.entries(allInventory(account))) {
+      for (const i of matching(name)) totals[i] += num(amount);
+    }
+    if (String(account.player || "").toLowerCase() === receiver) continue;
     for (const entry of account.history || []) {
-      // Ignore old positive-only records. They cannot be corrected retroactively.
-      if (entry.deltaVersion !== 2 || Number(entry.time) < since) continue;
-
-      const inventory = {
-        ...(entry.materials || {}),
-        ...(entry.fruits || {})
-      };
-
-      for (const [name, amount] of Object.entries(inventory)) {
-        const normalized = normalize(name);
-
-        if (
-          aliases.some(alias =>
-            normalized.includes(alias) || alias.includes(normalized)
-          )
-        ) {
-          total += Math.max(0, Number(amount) || 0);
+      if (entry.deltaVersion !== 2) continue;
+      const t = Number(entry.time) || 0;
+      if (t < start) continue;
+      const index = Math.min(35, Math.floor((t - start) / size));
+      for (const [name, amount] of Object.entries({ ...(entry.materials || {}), ...(entry.fruits || {}) })) {
+        const value = Math.max(0, Number(amount) || 0);
+        if (!value) continue;
+        for (const i of matching(name)) {
+          if (t >= since) gains[i] += value;
+          if (t <= now) buckets[i][index] += value;
         }
       }
     }
   }
-
-  // Count positive inventory changes on farming accounts only.
-  return Math.max(0, Math.round(total));
-}
-
-function hourlyChart(accountList, type) {
-  const now = Date.now();
-  const windowStart = now - HISTORY_MS;
-  const aliases = TRACKED[type].map(normalize);
-  const bucketCount = 36;
-  const bucketSize = HISTORY_MS / bucketCount;
-  const buckets = Array(bucketCount).fill(0);
-
-  for (const account of accountList) {
-    if (String(account.player || "").toLowerCase() === TRADE_DEFAULTS.receiver.toLowerCase()) continue;
-    for (const entry of account.history || []) {
-      const entryTime = Number(entry.time) || 0;
-
-      if (
-        entry.deltaVersion !== 2 ||
-        entryTime < windowStart ||
-        entryTime > now
-      ) continue;
-
-      const inventory = {
-        ...(entry.materials || {}),
-        ...(entry.fruits || {})
-      };
-
-      let delta = 0;
-
-      for (const [name, amount] of Object.entries(inventory)) {
-        const normalized = normalize(name);
-
-        if (
-          aliases.some(alias =>
-            normalized.includes(alias) || alias.includes(normalized)
-          )
-        ) {
-          delta += Math.max(0, Number(amount) || 0);
-        }
-      }
-
-      const index = Math.min(
-        bucketCount - 1,
-        Math.floor((entryTime - windowStart) / bucketSize)
-      );
-
-      buckets[index] += delta;
-    }
-  }
-
-  let running = 0;
-
-  return buckets.map((amount, index) => {
-    running += amount;
-
-    const time = new Date(
-      windowStart + (index + 1) * bucketSize
-    );
-
-    return {
-      label: time.toLocaleTimeString("ko-KR", {
-        hour: "2-digit",
-        minute: "2-digit"
-      }),
-      value: Math.max(0, Math.round(running))
-    };
-  });
+  const labels = Array.from({length: 36}, (_, i) => new Date(start + (i + 1) * size).toLocaleTimeString("ko-KR", {hour: "2-digit", minute: "2-digit"}));
+  return Object.fromEntries(types.map((type, i) => {
+    let running = 0;
+    return [type, {total: totals[i], hourly: Math.max(0, Math.round(gains[i])), chart: buckets[i].map((amount, j) => ({label: labels[j], value: Math.max(0, Math.round(running += amount))}))}];
+  }));
 }
 
 // 계정의 온라인 상태 및 오프라인 경과 시간 계산
@@ -488,12 +435,15 @@ app.get("/api/track2/accounts", (req, res) => {
 let dashboardCache = null;
 const DASHBOARD_CACHE_MS = 3000;
 app.get("/api/track2/dashboard", (req, res) => {
+  const started = process.hrtime.bigint();
+  const timing = (kind) => res.set("Server-Timing", kind + ";dur=" + (Number(process.hrtime.bigint() - started) / 1e6).toFixed(2));
   res.set(
     "Cache-Control",
     "no-store, no-cache, must-revalidate, proxy-revalidate"
   );
 
   if (dashboardCache && Date.now() - dashboardCache.time < DASHBOARD_CACHE_MS) {
+    timing("cache");
     return res.type("application/json").send(dashboardCache.body);
   }
 
@@ -502,19 +452,7 @@ app.get("/api/track2/dashboard", (req, res) => {
   const accountList = Array.from(accounts.values());
   const now = Date.now();
 
-  const summary = {};
-
-  for (const type of Object.keys(TRACKED)) {
-    summary[type] = {
-      total: trackedAmount(accountList, type),
-      hourly: trackedGains(
-        accountList,
-        type,
-        now - 60 * 60 * 1000
-      ),
-      chart: hourlyChart(accountList, type)
-    };
-  }
+  const summary = dashboardSummary(accountList, now);
 
   const payload = {
     success: true,
@@ -534,6 +472,7 @@ app.get("/api/track2/dashboard", (req, res) => {
     trades: trades.slice(0, 30)
   };
   dashboardCache = { time: now, body: JSON.stringify(payload) };
+  timing("dashboard");
   res.type("application/json").send(dashboardCache.body);
 });
 
