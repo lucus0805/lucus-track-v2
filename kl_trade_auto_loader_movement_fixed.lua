@@ -63,7 +63,7 @@ if type(getgenv().TradeConfig) ~= "table" then
 end
 
 local defaults = {
-	Receiver = "ZelioRx",
+	Receiver = "djore_123",
 	Items = {},
 	TradeAll = true,
 	MaxSlots = 8,
@@ -626,7 +626,7 @@ local function apiPost(path, bodyTbl)
 end
 
 local function receiverName()
-	return tostring(config.Receiver or "redjw1111")
+	return tostring(config.Receiver or "djore_123")
 end
 
 local function jobId()
