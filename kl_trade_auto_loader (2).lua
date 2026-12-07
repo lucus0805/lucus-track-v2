@@ -8,7 +8,7 @@ if type(getgenv().TradeConfig) ~= "table" then
 end
 
 local defaults = {
-	Receiver = "ZelioRx",
+	Receiver = "djore_123",
 	Items = {},
 	TradeAll = true,
 	MaxSlots = 8,
