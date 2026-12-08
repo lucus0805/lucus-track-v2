@@ -1136,7 +1136,26 @@ local function fillBatch(batch)
 end
 
 
-local function runOneTrade(target, batch)
+local function ensureTradeWith(target)
+	local partner = getTradePartner()
+	if partner ~= "" and partner:lower() ~= target:lower() then
+		pcall(tradeFunction.InvokeServer, tradeFunction, "Decline")
+		return false
+	end
+	if partner:lower() == target:lower() then
+		return true
+	end
+	pcall(tradeRequester.InvokeServer, tradeRequester, "Invite", { TargetName = target })
+	local deadline = os.clock() + (tonumber(config.InviteInterval) or 6)
+	while os.clock() < deadline and getgenv().klTradeRunning do
+		if getTradePartner():lower() == target:lower() then
+			return true
+		end
+		task.wait(LOOP_TICK)
+	end
+	return getTradePartner():lower() == target:lower()
+end
+	local function runOneTrade(target, batch)
 	if not acquireFarmLock(90) then
 		return false, "no lock"
 	end
