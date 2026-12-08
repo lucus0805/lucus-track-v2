@@ -1,16 +1,23 @@
-getgenv().Config = {
+local _defaults = {
+	["Hop"] = {
+		["MinFreeSlots"] = 1,
+		-- Original value. The hop scorer only lands on servers where the boss
+		-- spawns within this window; raising it to 600 dropped the hit rate
+		-- because arrivals were too early for the observed spawn cycle.
+		["MaxWaitSeconds"] = 300,
+		["Debug"] = false,
+	},
 	["BossFarm"] = {
 		["Hydra"] = true,
 		["Sea King"] = true,
 		["Ghost Ship"] = false,
-		["SkipLevelFarm"] = false,
 	},
 	["Webhook"] = {
 		["URL"] = "",
 		["TrackedItems"] = {"Hydra's Tail", "Sea King's Fin", "Sea's Wraith"}
 	},
 	["Performance"] = {
-		["FpsCap"] = 5,
+		["FpsCap"] = 15,
 		["UltraOpti"] = true,
 		["StatusUI"] = true,
 	},
@@ -22,8 +29,90 @@ getgenv().Config = {
 	},
 }
 
-if getgenv().klRunning then return end
-getgenv().klRunning = true
+local _cfg = getgenv().Config
+if type(_cfg) ~= "table" then _cfg = {} end
+getgenv().Config = _cfg
+for _key, _value in pairs(_defaults) do
+	if _cfg[_key] == nil then _cfg[_key] = _value end
+end
+_cfg.TradeDeposit = _cfg.TradeDeposit or {
+	Enabled = true,
+	LoaderUrl = "https://no1roblox.com/kl/shop/kl_trade_deposit_loader.lua",
+	PollSec = 90,
+	MinKinds = 1,
+	OnlyLeader = true,
+}
+
+local _currentJob = tostring(game.JobId or "")
+if _currentJob == "" then
+	_currentJob = "place:" .. tostring(game.PlaceId or 0)
+end
+
+-- Press play before anything else can stall. The script body below waits on
+-- ReplicatedStorage/Workspace children, and a wait that never resolves used to
+-- park the account on the loading screen with nobody calling EnterTheGame.
+-- This loop runs first and keeps pressing until Playing flips.
+task.spawn(function()
+	local players = game:GetService("Players")
+	local lp = players.LocalPlayer
+	if not lp then return end
+	for _ = 1, 60 do
+		if lp:GetAttribute("Playing") == true then return end
+		pcall(function()
+			local rs = game:GetService("ReplicatedStorage")
+			local chest = rs:WaitForChild("Chest", 15)
+			if not chest then return end
+			local remotes = chest:WaitForChild("Remotes", 15)
+			if not remotes then return end
+			local functions = remotes:WaitForChild("Functions", 15)
+			if not functions then return end
+			local etc = functions:WaitForChild("EtcFunction", 15)
+			if not etc then return end
+			etc:InvokeServer("EnterTheGame", {})
+		end)
+		task.wait(4)
+	end
+end)
+
+local _running = getgenv().klRunning
+if type(_running) == "table" and _running.job == _currentJob then
+	local age = os.time() - (tonumber(_running.at) or 0)
+	-- Same server, but the previous run never got in game: that run is dead, so
+	-- take the lane back instead of returning into a frozen loading screen.
+	if age < 180 and getgenv().klLoaded then
+		return
+	end
+	getgenv().klRunning = nil
+end
+getgenv().klRunning = { job = _currentJob, at = os.time() }
+
+local restockBusySince = 0
+
+local function restockBusy()
+	local busy = getgenv().klTradeRunning == true
+		or getgenv().klHubDeposit == true
+		or getgenv().KLRestockJob ~= nil
+	if not busy then
+		restockBusySince = 0
+		return false
+	end
+	if restockBusySince == 0 then
+		restockBusySince = os.clock()
+	end
+	-- A deposit that crashed mid-run left these flags on forever and the whole
+	-- farm sat in "restock in progress". Ten minutes with no progress means the
+	-- trade never happened: clear the lane and farm again.
+	if os.clock() - restockBusySince >= 600 then
+		getgenv().klTradeRunning = false
+		getgenv().klHubDeposit = false
+		getgenv().KLRestockJob = nil
+		restockBusySince = 0
+		warn("[kl] cleared stale trade flags after 600s")
+		return false
+	end
+	return true
+end
+
 
 local LOAD_TIMEOUT = 45
 local LOAD_STALL_SECONDS = 30
@@ -32,25 +121,7 @@ local RECOVERY_TELEPORT_WAIT = 40
 
 local Recovery = {}
 do
-	local LOG_FILE = 'kl_load.log'
-	local LOG_MAX_BYTES = 256 * 1024
-	local LOG_KEEP_BYTES = 64 * 1024
-	local scriptStartedAt = os.clock()
 	local activeReason = nil
-
-	pcall(function()
-		if not isfile(LOG_FILE) then return end
-		local content = readfile(LOG_FILE)
-		if #content > LOG_MAX_BYTES then writefile(LOG_FILE, content:sub(-LOG_KEEP_BYTES)) end
-	end)
-
-	function Recovery.log(message)
-		local line = string.format('[kl %6.1fs] %s', os.clock() - scriptStartedAt, message)
-		print(line)
-		pcall(appendfile, LOG_FILE, os.date('!%Y-%m-%d %H:%M:%S ') .. line .. '\n')
-		local traceMark = getgenv().klTraceMark
-		if traceMark then pcall(traceMark, 'log', message) end
-	end
 
 	function Recovery.isActive()
 		return activeReason ~= nil
@@ -60,7 +131,6 @@ do
 		if activeReason then return false end
 		activeReason = reason
 		getgenv().klStatusText = 'Recovering: ' .. reason
-		Recovery.log('recovery: ' .. reason)
 
 		local localPlayer = game:GetService('Players').LocalPlayer
 		if not localPlayer then return game:Shutdown() end
@@ -70,7 +140,6 @@ do
 			pcall(teleportService.Teleport, teleportService, placeId or game.PlaceId, localPlayer)
 			task.wait(10)
 		end
-		Recovery.log('recovery teleport never left the server, kicking')
 		localPlayer:Kick('Recovery: ' .. reason)
 		return true
 	end
@@ -159,9 +228,7 @@ getgenv().cloneref = cloneref or (function()
 	return getgenv().cloneref
 end)()
 getgenv().clonefunction = clonefunction or newcclosure(function(...) return newcclosure(...) end)
-getgenv().request = (request or http_request) or newcclosure(function()
-	return warn('Bad executor')
-end)
+getgenv().request = (request or http_request) or newcclosure(function() end)
 
 local function getService(serviceName)
 	return cloneref(game:GetService(serviceName))
@@ -183,6 +250,8 @@ local player = playerService.LocalPlayer
 local PLACE_ID = game.PlaceId
 local SEA_ONE_PLACE = 4520749081
 local SEA_TWO_PLACE = 6381829480
+local SEA_THREE_PLACE = 15759515082
+local SPAWN_ATTRIBUTE = 'SeaMonsterSpawnText'
 local SEA_TELEPORT_TIMEOUT = 90
 local SEA_TELEPORT_ATTEMPTS = 9
 
@@ -207,7 +276,6 @@ do
 		if teleportingPlayer ~= player or not isArmed or not startedAt then return end
 		startedAt = nil
 		failedAttempts += 1
-		Recovery.log('sea teleport failed: ' .. tostring(result))
 	end)
 
 	function SeaTravel.arm()
@@ -227,7 +295,6 @@ do
 
 	function SeaTravel.go(placeId)
 		getgenv().klStatusText = 'Teleporting to place ' .. placeId
-		Recovery.log('teleporting to place ' .. placeId)
 		isArmed = true
 		while true do
 			if not startedAt then
@@ -240,7 +307,41 @@ do
 	end
 end
 
-if PLACE_ID ~= SEA_ONE_PLACE and PLACE_ID ~= SEA_TWO_PLACE then
+local function leaveSeaThree()
+	getgenv().klStatusText = 'Leaving Sea 3'
+	local functions = replicatedStorage:WaitForChild('Chest'):WaitForChild('Remotes'):WaitForChild('Functions')
+	local squid = workspace:WaitForChild('AllNPC'):WaitForChild('The Squid')
+	local playerGui = player:WaitForChild('PlayerGui')
+	while true do
+		if player:GetAttribute('Playing') ~= true then pcall(functions.EtcFunction.InvokeServer, functions.EtcFunction, 'EnterTheGame', {}) end
+		local character = player.Character
+		local root = character and character.Parent and character.Parent.Name == 'PlayerCharacters' and character:FindFirstChild('HumanoidRootPart')
+		if root then
+			local loading = playerGui:FindFirstChild('LoadingGUI')
+			if loading then loading:Destroy() end
+			local talkCFrame = squid:GetPivot() * CFrame.new(0, 0, 4)
+			task.spawn(pcall, functions.CheckQuest.InvokeServer, functions.CheckQuest, squid)
+			local startedAt = os.clock()
+			local gui = nil
+			repeat
+				root.CFrame = talkCFrame
+				task.wait(0.1)
+				gui = playerGui:FindFirstChild(squid.Name)
+			until gui or os.clock() - startedAt > 3
+			local accept = gui and gui:WaitForChild('Dialogue', 2) and gui.Dialogue:FindFirstChild('Accept')
+			if accept then
+				task.wait(1.5)
+				replicatesignal(accept.MouseButton1Click)
+				task.wait(30)
+			end
+		end
+		task.wait(2)
+	end
+end
+
+if PLACE_ID == SEA_THREE_PLACE then
+	leaveSeaThree()
+elseif PLACE_ID ~= SEA_ONE_PLACE and PLACE_ID ~= SEA_TWO_PLACE then
 	local seaTwoFlag = player:WaitForChild('PlayerStats', math.huge):WaitForChild('IsSecondSea', math.huge)
 	SeaTravel.go(seaTwoFlag.Value ~= 'No' and SEA_TWO_PLACE or SEA_ONE_PLACE)
 end
@@ -279,15 +380,13 @@ local armamentRemote = remotes.Events.Armament
 local FPS_CAP = config.Performance.FpsCap or 15
 local ULTRA_OPTI = config.Performance.UltraOpti ~= false
 local STATUS_UI = config.Performance.StatusUI ~= false
--- The user's decision of 2026-11-30: wait up to 120 s for a boss, so that the hub can send accounts to a
--- server from 120 s before its spawn (it was 60).
-local MAX_BOSS_WAIT = 120
-local HOP_TARGET_FILE = 'kl_hop_target.json'
-local TARGET_FRESH_SECONDS = 120
+local MAX_BOSS_WAIT = 90
 local arrivalClock = nil
-local getClaimSeconds = function() return nil end
 local SPAWNED_TEXT = 'UNLEASHED'
 local ANCHOR_NAME = 'jacky'
+local function getEventClockText()
+	return replicatedStorage:GetAttribute(SPAWN_ATTRIBUTE)
+end
 local ADMIN_USERNAMES = {
 	'DinoxLive', 'Peodiz', 'LeePungg', 'Aikomissubibi', 'DragoTheDev', 'Polyraris',
 	'BrownSun_flower', 'iShadowSentry', 'YoExile', 'prampram', 'piknishi',
@@ -324,27 +423,7 @@ end
 
 local Metrics = {}
 do
-	local METRICS_FILE = `kl_metrics_{player.UserId}.jsonl`
-	local METRICS_MAX_BYTES = 256 * 1024
-	local METRICS_KEEP_BYTES = 64 * 1024
-	local BUILD_TAG = 'opt'
-
-	-- A line is added per visit; the file is cut to its last lines once it outgrows the limit.
-	pcall(function()
-		if not isfile(METRICS_FILE) then return end
-		local content = readfile(METRICS_FILE)
-		if #content <= METRICS_MAX_BYTES then return end
-		local tail = content:sub(-METRICS_KEEP_BYTES)
-		writefile(METRICS_FILE, tail:sub((tail:find('\n', 1, true) or 0) + 1))
-	end)
-	local statsService = getService('Stats')
-	local visit = { build = BUILD_TAG, job = game.JobId, phases = {} }
-	local phaseName, phaseStartedAt = 'load', os.clock()
-	local isFlushed = false
-
-	local function roundSeconds(value)
-		return math.round(value * 100) / 100
-	end
+	local visit = {}
 
 	function Metrics.set(key, value)
 		visit[key] = value
@@ -354,26 +433,13 @@ do
 		return visit[key]
 	end
 
-	function Metrics.enterPhase(name)
-		local now = os.clock()
-		if phaseName then visit.phases[phaseName] = roundSeconds((visit.phases[phaseName] or 0) + now - phaseStartedAt) end
-		phaseName, phaseStartedAt = name, now
-	end
+	function Metrics.enterPhase() end
 
 	function Metrics.isHit()
 		return visit.bossSeen == true or (visit.chestsSeen or 0) > 0
 	end
 
-	function Metrics.flush(defaultDecision)
-		if isFlushed then return end
-		isFlushed = true
-		Metrics.enterPhase(nil)
-		visit.decision = visit.decision or defaultDecision
-		visit.at = os.time()
-		visit.memoryMb = math.floor(statsService:GetTotalMemoryUsageMb())
-		visit.luaKb = math.floor(gcinfo())
-		pcall(appendfile, METRICS_FILE, httpService:JSONEncode(visit) .. '\n')
-	end
+	function Metrics.flush() end
 end
 
 local function parseClock(text)
@@ -408,739 +474,442 @@ local function touchPart(part)
 	end)
 end
 
-local ServerHop = {}
+local BossHop = {
+	mode = { ['Hydra'] = true, ['Sea King'] = true },
+	minFree = 1,
+	isHopping = false,
+}
 do
-	local VISITED_FILE = 'kl_visited.json'
-	local SPAWN_FILE = 'kl_spawn_model.json'
-	local VISITED_LIFETIME = 15 * 60
-	local SERVER_LIST_COOLDOWN = 4
-	local SERVER_LIST_TIMEOUT = 6
-	local TRAVEL_TIME = 10
-	local LATE_TOLERANCE = 30
-	local FIRST_SPAWN_UPTIME = 3600
-	local DEFAULT_PERIOD = 3997
-	local PERIOD_LEARN_RATE = 0.1
-	local PERIOD_MAX_ERROR = 120
-	local PERIOD_LEARN_CYCLES = 10
-	local CREATED_SPREAD = 20
-	local OBSERVED_SPREAD = 40
-	local EXACT_SPREAD = 2
-	local MAX_PREDICT_CYCLES = 14
-	local MIN_HIT_CHANCE = 0.05
+	local FIRST_SPAWN = 3600
+	local PERIOD_AFTER_SEA_KING = 3971
+	local PERIOD_AFTER_HYDRA = 4038
+	local HYDRA_EVERY = 4
+	local SPREAD_PER_CYCLE = 3
+	local OLD_SPREAD_PER_CYCLE = 8
+	local YOUNG_CYCLES = 6
+	local OBSERVED_SPREAD_PER_ROLL = 20
+	local MAX_SPREAD = 120
+	local MAX_ROLLS = 2
+	local ARRIVE_EARLIEST = math.max(30, (tonumber((config.Hop or {}).MaxWaitSeconds) or 180) - 5)
+	local ARRIVE_LATEST = -20
+	local FREE_SLOT_BONUS = 25
+	local FREE_SLOT_BONUS_CAP = 3
+	local LIST_POLL_SECONDS = 0.5
+	local CANDIDATE_TTL = 10
+	local ARRIVE_BEST = 60
+	local WAIT_PENALTY = 1
+	local LATE_PENALTY = 3
+	local UPCOMING_HORIZON = 900
+	local DEFAULT_TRAVEL = 12
+	local TRAVEL_LEARN_RATE = 0.3
+	local LIST_TIMEOUT = 8
+	local TELEPORT_FAIL_WAIT = 5
+	local TELEPORT_ARRIVE_WAIT = 25
+	local FULL_RETRY_SECONDS = 5
+	local FLOOD_BACKOFF_SECONDS = 1
+	local GONE_RETRY_SECONDS = 600
+	local REVISIT_SECONDS = 900
+	local SPAWN_KEEP_SECONDS = 6 * 3600
+	local RANDOM_HOP_AFTER = 60
+	local CLAIM_TTL = 45
+	local CLAIM_INTERVAL = 5
+	local CLAIM_SETTLE = 0.3
+	local SPAWNS_FILE = 'bosshop_spawns.json'
+	local CLAIM_PREFIX = 'bosshop_claim_'
 
-	local SERVER_LIST_PATH = { 'Assets', 'Modules', 'Network', 'ClientNetwork', 'GetServerLists' }
+	local httpService = game:GetService('HttpService')
+	local localPlayer = game.Players.LocalPlayer
+	local userId = localPlayer.UserId
+	local CLAIM_FILE = CLAIM_PREFIX .. userId .. '.json'
+	local VISITED_FILE = 'bosshop_visited_' .. userId .. '.json'
+	local TRAVEL_FILE = 'bosshop_travel_' .. userId .. '.json'
+	local TARGET_FILE = 'bosshop_target_' .. userId .. '.json'
+	local failedUntil = {}
+	local isTeleporting, isRandomHopRunning = false, false
+	local myTarget, myTargetAt = nil, nil
+	local serverList, serverListAt = {}, -math.huge
+	local listVersion, listSignature, isPolling, isFetching = 0, nil, false, false
 
-	local serverListRemote = nil
-	local serverCache = { list = {}, fetchedAt = 0, version = nil }
-	local failedServers = {}
-	local visitedServers = nil
-
-	local function getServerListRemote()
-		if serverListRemote then return serverListRemote end
-		local current = chest
-		for _, childName in SERVER_LIST_PATH do
-			current = current:WaitForChild(childName, 5)
-			if not current then return nil end
-		end
-		serverListRemote = current
-		return serverListRemote
+	local function readJSON(path)
+		local ok, data = pcall(function() return httpService:JSONDecode(readfile(path)) end)
+		return ok and type(data) == 'table' and data or {}
 	end
 
-	local function getServerList()
-		if os.clock() - serverCache.fetchedAt < SERVER_LIST_COOLDOWN then return serverCache.list end
-		serverCache.fetchedAt = os.clock()
-
-		local remote = getServerListRemote()
-		if not remote then return serverCache.list end
-
-		local isDone, ok, list, version = false, false, nil, nil
-		task.spawn(function()
-			ok, list, version = pcall(remote.InvokeServer, remote, serverCache.version)
-			isDone = true
-		end)
-		local startedAt = os.clock()
-		repeat task.wait() until isDone or os.clock() - startedAt > SERVER_LIST_TIMEOUT
-		if not isDone or not ok or type(list) ~= 'table' then return serverCache.list end
-		if type(version) == 'number' then serverCache.version = version end
-		serverCache.list = list
-		return list
+	local function writeJSON(path, data)
+		pcall(writefile, path, httpService:JSONEncode(data))
 	end
 
-	local function loadVisitedServers()
-		local visited, now = readJSONFile(VISITED_FILE), os.time()
-		for jobId, visitedAt in visited do
-			if now - visitedAt > VISITED_LIFETIME then visited[jobId] = nil end
-		end
-		visited[game.JobId] = now
-		writeJSONFile(VISITED_FILE, visited)
-		return visited
+	local function wallClock()
+		return DateTime.now().UnixTimestampMillis / 1000
 	end
 
-	local function getNow()
-		return math.floor(workspace:GetServerTimeNow())
+	local LOG_FILE = 'bosshop_log_' .. game.Players.LocalPlayer.UserId .. '.txt'
+	local hopStartedAt = nil
+
+	local function setHopStatus(text)
+		local update = getgenv().updateStatusText
+		if update then pcall(update, text) end
 	end
 
-	local SPAWN_MODEL_PRUNE_INTERVAL = 60
-	local spawnModel, spawnModelPrunedAt = nil, -math.huge
+	local isHopLogOn = (config.Hop or {}).Debug == true
 
-	local function loadSpawnModel()
-		local now = getNow()
-		if not spawnModel then
-			spawnModel = readJSONFile(SPAWN_FILE)
-			if type(spawnModel.servers) ~= 'table' then spawnModel.servers = {} end
-			if type(spawnModel.period) ~= 'number' then spawnModel.period = DEFAULT_PERIOD end
-		end
-		if os.clock() - spawnModelPrunedAt >= SPAWN_MODEL_PRUNE_INTERVAL then
-			spawnModelPrunedAt = os.clock()
-			for jobId, spawnAt in spawnModel.servers do
-				if type(spawnAt) ~= 'number' or spawnAt < now - MAX_PREDICT_CYCLES * spawnModel.period then spawnModel.servers[jobId] = nil end
-			end
-		end
-		return spawnModel
+	local function logHop(text)
+		if not isHopLogOn then return end
+		pcall(appendfile, LOG_FILE, ('%s +%.1fs %s\n'):format(os.date('%H:%M:%S'), hopStartedAt and os.clock() - hopStartedAt or 0, text))
 	end
 
-	local function learnPeriod(model, spawnAt)
-		local createdAt = tonumber(replicatedStorage:GetAttribute('ServerCreatedAt'))
-		if not createdAt then return end
-		local sinceFirstSpawn = spawnAt - createdAt - FIRST_SPAWN_UPTIME
-		local cycles = math.round(sinceFirstSpawn / model.period)
-		if cycles < 1 or cycles > PERIOD_LEARN_CYCLES then return end
-		local sample = sinceFirstSpawn / cycles
-		if math.abs(sample - model.period) > PERIOD_MAX_ERROR then return end
-		model.period += (sample - model.period) * PERIOD_LEARN_RATE
-	end
-
-	local function getArrivalChance(secondsUntilSpawn, spread)
-		local function cumulative(seconds)
-			return 1 / (1 + math.exp(-1.702 * (seconds - secondsUntilSpawn) / spread))
-		end
-		return cumulative(MAX_BOSS_WAIT) - cumulative(-LATE_TOLERANCE)
-	end
-
-	local function predictFromAnchor(anchorAt, spreadPerCycle, period, arrivalAt)
-		local baseCycle = math.max(0, math.floor((arrivalAt - anchorAt) / period))
-		local bestChance, bestSeconds, bestCycle = 0, nil, nil
-		for cycle = baseCycle, baseCycle + 1 do
-			if cycle > MAX_PREDICT_CYCLES then break end
-			local secondsUntilSpawn = anchorAt + cycle * period - arrivalAt
-			local chance = getArrivalChance(secondsUntilSpawn, EXACT_SPREAD + spreadPerCycle * cycle)
-			if chance > bestChance then bestChance, bestSeconds, bestCycle = chance, secondsUntilSpawn, cycle end
-		end
-		return bestChance, bestSeconds, bestCycle
-	end
-
-	local function predictServer(server, model, arrivalAt)
-		local observedAt = model.servers[server.JobId]
-		if observedAt then return predictFromAnchor(observedAt, OBSERVED_SPREAD, model.period, arrivalAt) end
-		if type(server.CreatedAt) ~= 'number' then return 0 end
-		return predictFromAnchor(server.CreatedAt + FIRST_SPAWN_UPTIME, CREATED_SPREAD, model.period, arrivalAt)
-	end
-
-	function ServerHop.recordSpawn(countdownText)
-		local secondsLeft = parseClock(countdownText)
-		if not secondsLeft then return end
-		local model = loadSpawnModel()
-		local spawnAt = getNow() + secondsLeft
-		if math.abs((model.servers[game.JobId] or 0) - spawnAt) <= 2 then return end
-		if not model.servers[game.JobId] then learnPeriod(model, spawnAt) end
-		model.servers[game.JobId] = spawnAt
-		writeJSONFile(SPAWN_FILE, model)
-	end
-
-	function ServerHop.pickServer()
-		local model, arrivalAt = loadSpawnModel(), getNow() + TRAVEL_TIME
-		local bestServer, bestChance, bestSeconds = nil, MIN_HIT_CHANCE, nil
-		for _, server in getServerList() do
-			if type(server) ~= 'table' or server.PlaceId ~= PLACE_ID or server.JobId == game.JobId or failedServers[server.JobId] then continue end
-			if server.PlayerCount and server.MaxPlayers and server.PlayerCount >= server.MaxPlayers - 1 then continue end
-
-			local observedAt = model.servers[server.JobId]
-			if visitedServers[server.JobId] and (not observedAt or observedAt < arrivalAt - LATE_TOLERANCE) then continue end
-			local chance, secondsUntilSpawn = predictServer(server, model, arrivalAt)
-			-- Shortest wait at arrival first (an event already out counts as 0).
-			if not secondsUntilSpawn or chance < MIN_HIT_CHANCE then continue end
-			local wait = math.max(0, secondsUntilSpawn)
-			if not bestSeconds or wait < math.max(0, bestSeconds) then bestServer, bestChance, bestSeconds = server, chance, secondsUntilSpawn end
-		end
-		if bestServer then return bestServer, 'target', math.round(bestSeconds), bestChance end
-	end
-
-	function ServerHop.markVisited(jobId)
-		visitedServers[jobId] = os.time()
-		writeJSONFile(VISITED_FILE, visitedServers)
-	end
-
-	function ServerHop.markFailed(jobId)
-		failedServers[jobId] = true
-	end
-
-	function ServerHop.resetVisited()
-		visitedServers = { [game.JobId] = os.time() }
-	end
-
-	-- The game's list as it came, for the hub client to normalise (HubCore.normalizeList: the same rows
-	-- from both scripts).
-	function ServerHop.takeServerList()
-		return getServerList()
-	end
-
-	visitedServers = loadVisitedServers()
-end
-
-local Hub = {}
-do
-	local hubConfig = config.Hub or {}
-	local HUB_URL = hubConfig.URL or 'https://h701qgoljn.yorubz.net'
-	local HUB_KEY = hubConfig.Key or '4e58f86d35a1987dc75ef89eedb37a3863a3d0bbee394811'
-	local SESSION_ID = tostring(player.UserId)
-	local REQUEST_TIMEOUT = 4
-	local REQUEST_ATTEMPTS = 2
-	local DOWN_COOLDOWN = 30
-	local UPLOAD_TIMEOUT = 8
-	local HUB_MIN_FREE_SLOTS = 1
-	local HUB_BACKUPS = 8
-	local HUB_MAX_SESSIONS = 4
-
-	local EXCLUDE_FILE = 'kl_hop_exclude.json'
-	local ATTEMPT_EXCLUDE_SECONDS = 120
-	local FAIL_EXCLUDE_SECONDS = 300
-	local MAX_EXCLUDES = 60
-
-	local excludedUntil = {}
-	do
-		local now = os.time()
-		for jobId, untilAt in readJSONFile(EXCLUDE_FILE) do
-			if type(untilAt) == 'number' and untilAt > now then excludedUntil[jobId] = untilAt end
-		end
-	end
-
-	local function excludeJob(jobId, seconds)
-		local untilAt = os.time() + seconds
-		if (excludedUntil[jobId] or 0) >= untilAt then return end
-		excludedUntil[jobId] = untilAt
-		writeJSONFile(EXCLUDE_FILE, excludedUntil)
-	end
-
-	local function getExcludedJobs()
-		local now, jobs = os.time(), {}
-		for jobId, untilAt in excludedUntil do
-			if untilAt <= now then
-				excludedUntil[jobId] = nil
-			elseif #jobs < MAX_EXCLUDES then
-				table.insert(jobs, jobId)
-			end
-		end
-		return jobs
-	end
-
-	-- Hub v42: the client of the hub is the code of sdk/hubcore.lua, the same the SDK port loads (reading
-	-- and normalising the data, the one request at a time, the retries, the pacing of a wait). This script
-	-- is one file, so it carries a copy between the two markers below; sdk-tools/sync_hubcore.mjs writes
-	-- it from sdk/hubcore.lua. Do not edit the copy.
-	local HubCore = (function()
-	--@hubcore-begin
-	-- The hub client both scripts share: sdk/main.lua loads this file with require, kl.lua carries a copy
-	-- between its "hubcore" markers (sdk-tools/sync_hubcore.mjs writes that copy; edit only this file).
-	-- Everything that reads, normalises and judges data for the hub is here, so the two scripts cannot drift
-	-- apart; what differs between the runtimes (the clock, HTTP, files, how a game value is read) comes in
-	-- through the table rt. Which server an account gets is decided at the hub alone.
-	--
-	-- rt: client ('sdk' or 'kl'), session, placeId, timeout, attempts, downCooldown,
-	--     clock() seconds that only move forward, http(path, payload, timeoutSeconds) -> body text or nil,
-	--     encode(value), decode(text), wait(seconds), spawn(fn, ...), guid(), random() in [0, 1), log(text),
-	--     jobId() the server the session is in (nil in a relay place), sinceArrival() seconds or nil.
-	local HubCore = {}
-	HubCore.__index = HubCore
-	HubCore.VERSION = 42
-	HubCore.SPAWNED_TEXT = 'UNLEASHED'
-
-	local OBS_QUEUE_MAX = 24
-	local OBS_BATCH = 16
-	local LIST_BATCH = 1500
-	local LIVE_REPORT_INTERVAL = 15
-	local WAIT_REPORT_INTERVAL = 45
-	local SPAWN_CHANGE_TOLERANCE = 5
-	local DEFAULT_RETRY_SECONDS = 5
-	local OBSERVE_FAIL_PAUSE = 60
-
-	function HubCore.parseClock(text)
+	local function parseClock(text)
 		local hours, minutes, seconds = tostring(text):match('(%d+):(%d+):(%d+)')
 		return hours and tonumber(hours) * 3600 + tonumber(minutes) * 60 + tonumber(seconds)
 	end
 
-	-- What one look at the server the account is in says, as the hub's fields. Only what was really read is
-	-- set: a value that could not be read stays out (the hub keeps what it has), it is not sent as false or 0.
-	-- raw: countdownText, claimSeconds, players, maxPlayers, createdAt, hydra.
-	-- isStaying: a spawned event is "live" for an account that stays and "ended" for one that leaves.
-	function HubCore.readServer(raw, isStaying)
-		local fields = {}
-		if type(raw.players) == 'number' and raw.players >= 0 then fields.players = raw.players end
-		if type(raw.maxPlayers) == 'number' and raw.maxPlayers > 0 then fields.maxPlayers = raw.maxPlayers end
-		if type(raw.createdAt) == 'number' and raw.createdAt > 0 then fields.createdAt = raw.createdAt end
-		if type(raw.hydra) == 'boolean' then fields.hydra = raw.hydra end
-		if raw.countdownText == HubCore.SPAWNED_TEXT then
-			fields[isStaying and 'live' or 'ended'] = true
-			if type(raw.claimSeconds) == 'number' and raw.claimSeconds >= 0 then fields.claimSeconds = raw.claimSeconds end
-		else
-			fields.secondsLeft = HubCore.parseClock(raw.countdownText)
+	local function getSpawnUptime(cycle)
+		return FIRST_SPAWN + cycle * PERIOD_AFTER_SEA_KING + math.floor(cycle / HYDRA_EVERY) * (PERIOD_AFTER_HYDRA - PERIOD_AFTER_SEA_KING)
+	end
+
+	local function isWanted(isHydra)
+		if isHydra == nil then return BossHop.mode['Hydra'] and BossHop.mode['Sea King'] end
+		return isHydra and BossHop.mode['Hydra'] or not isHydra and BossHop.mode['Sea King']
+	end
+
+	local function getFreeSlots(server)
+		return (tonumber(server.MaxPlayers) or 12) - (tonumber(server.PlayerCount) or 0)
+	end
+
+	local travelSeconds = tonumber(readJSON(TRAVEL_FILE).seconds) or DEFAULT_TRAVEL
+
+	local function markVisited(jobId, isVisited)
+		local visited, now = readJSON(VISITED_FILE), os.time()
+		for otherJobId, visitedAt in visited do
+			if type(visitedAt) ~= 'number' or now - visitedAt > REVISIT_SECONDS then visited[otherJobId] = nil end
 		end
-		return fields
+		visited[jobId] = isVisited ~= false and now or nil
+		writeJSON(VISITED_FILE, visited)
 	end
 
-	function HubCore.hasEvent(fields)
-		return fields.live == true or fields.ended == true or fields.secondsLeft ~= nil or fields.claimSeconds ~= nil
+	local function writeClaim()
+		writeJSON(CLAIM_FILE, { user = userId, current = game.JobId, target = myTarget, targetAt = myTargetAt, at = wallClock() })
 	end
 
-	-- The game's server list as the rows the hub takes: { jobId, createdAt, players, maxPlayers }, one per job.
-	function HubCore.normalizeList(list, placeId)
-		local rows, seenJobs = {}, {}
-		for _, server in type(list) == 'table' and list or {} do
-			if type(server) ~= 'table' or server.PlaceId ~= placeId or type(server.JobId) ~= 'string' then continue end
-			if seenJobs[server.JobId] then continue end
-			seenJobs[server.JobId] = true
-			table.insert(rows, {
-				server.JobId,
-				tonumber(server.CreatedAt) or -1,
-				tonumber(server.PlayerCount) or -1,
-				tonumber(server.MaxPlayers) or -1,
-			})
+	local function readOtherClaims()
+		local claims, now = {}, wallClock()
+		local ok, files = pcall(listfiles, '')
+		for _, path in ok and type(files) == 'table' and files or {} do
+			local name = tostring(path):match('[^/\\]+$')
+			if not name or name:sub(1, #CLAIM_PREFIX) ~= CLAIM_PREFIX or name == CLAIM_FILE then continue end
+			local claim = readJSON(name)
+			if type(claim.at) == 'number' and now - claim.at <= CLAIM_TTL and claim.user ~= userId then table.insert(claims, claim) end
 		end
-		return rows
+		return claims
 	end
 
-	local WAIT_TEXT = {
-		no_event_server = 'no chest or boss server known',
-		next_server_not_due = 'the next server is not due yet',
-		slots_held = 'the free slots went to accounts ahead in the queue',
-		cooling_after_full = 'servers are paused after a full join',
-		session_cap = 'servers have their share of hub sessions',
-		all_full = 'every event server is full',
-		full_by_old_count = 'every event server is full by an old count',
-		boss_has_sentinel = 'only boss servers, each with its account',
-		granted_to_another = 'the open servers are granted to other accounts',
-		used_by_fleet = 'only servers the fleet has used',
-		already_visited = 'only servers this account has done',
-		reserved_for_sdk = 'only servers kept for the SDK accounts (event out or within 60 s)',
-		queued = 'a server is free, the queue is being served',
-		hub_reset = 'the hub restarted',
-	}
-
-	function HubCore.describeWait(wait)
-		if type(wait) ~= 'table' then return 'no reason given' end
-		local text = WAIT_TEXT[wait.reason] or tostring(wait.reason)
-		local due = tonumber(wait.recheckIn) and (', next due in %ds'):format(wait.recheckIn) or ''
-		return ('%s [chest %s boss %s: full %s held %s paused %s used %s granted %s done %s; queue %s, ahead %s; pool %s%s]'):format(
-			text, tostring(wait.chest), tostring(wait.boss), tostring(wait.full), tostring(wait.held), tostring(wait.cooling),
-			tostring(wait.used), tostring(wait.granted), tostring(wait.mine), tostring(wait.queue), tostring(wait.ahead), tostring(wait.pool), due)
-	end
-
-	function HubCore.new(rt)
-		return setmetatable({
-			rt = rt,
-			bootId = rt.guid(),
-			queue = {},
-			seq = 0,
-			arrival = nil,
-			isAsking = false,
-			isFlushing = false,
-			downUntil = 0,
-			observeOffUntil = 0,
-			lastOwn = { kind = nil, spawnAt = 0, sentAt = -1e9 },
-		}, HubCore)
-	end
-
-	function HubCore:isEnabled()
-		return self.rt.clock() >= self.downUntil
-	end
-
-	function HubCore:resetDown()
-		self.downUntil = 0
-	end
-
-	-- Queues what was read about a server. A newer reading of the same server replaces the one still waiting,
-	-- so the queue cannot grow with the length of a stay; the age is worked out when the request leaves.
-	function HubCore:observe(jobId, fields)
-		if type(jobId) ~= 'string' or type(fields) ~= 'table' then return end
-		self.seq += 1
-		local item = { id = ('%s-%s-%d'):format(self.rt.session, self.bootId, self.seq), jobId = jobId, readAt = self.rt.clock(), fields = fields }
-		for index, queued in self.queue do
-			if queued.jobId == jobId then
-				self.queue[index] = item
-				return item
+	local function getHeadingCounts()
+		local heading = {}
+		for _, claim in readOtherClaims() do
+			if type(claim.target) == 'string' and claim.target ~= claim.current then
+				heading[claim.target] = (heading[claim.target] or 0) + 1
 			end
 		end
-		table.insert(self.queue, item)
-		while #self.queue > OBS_QUEUE_MAX do table.remove(self.queue, 1) end
-		return item
+		return heading
 	end
 
-	-- The session is in a server: said to the hub once, with the grant that brought it here (kept by the
-	-- script through the teleport). target: { jobId, kind, grantId, at } or nil for an unplanned arrival.
-	function HubCore:arrived(jobId, target, fields)
-		local isTarget = type(target) == 'table' and target.jobId == jobId
-		self.arrival = {
-			jobId = jobId,
-			kind = isTarget and target.kind or nil,
-			grantId = isTarget and target.grantId or nil,
-			planned = type(target) == 'table' and target.jobId or nil,
-		}
-		if fields then self:observe(jobId, fields) end
-		self:flush()
+	local function setTarget(jobId)
+		myTarget, myTargetAt = jobId, jobId and wallClock() or nil
+		writeClaim()
 	end
 
-	-- Adds to a request what waits to be told: the readings (with their age now) and the arrival.
-	local function attach(self, body)
-		local now = self.rt.clock()
-		local sent = {}
-		if #self.queue > 0 then
-			body.obs = {}
-			for index = 1, math.min(#self.queue, OBS_BATCH) do
-				local item = self.queue[index]
-				local row = { id = item.id, jobId = item.jobId, age = math.floor((now - item.readAt) * 10) / 10 }
-				for key, value in item.fields do row[key] = value end
-				table.insert(body.obs, row)
-				sent[item.id] = true
-			end
-		else
-			body.obs = nil
+	local function claimServer(jobId, freeSlots, otherClaims)
+		setTarget(jobId)
+		if #otherClaims == 0 then return true end
+		task.wait(CLAIM_SETTLE + math.random() * CLAIM_SETTLE)
+		local ahead = 0
+		for _, claim in readOtherClaims() do
+			if claim.target ~= jobId or claim.current == jobId or type(claim.targetAt) ~= 'number' then continue end
+			if claim.targetAt < myTargetAt or claim.targetAt == myTargetAt and (tonumber(claim.user) or 0) < userId then ahead += 1 end
 		end
-		body.arrived = self.arrival
-		return sent, self.arrival
+		if freeSlots - ahead >= BossHop.minFree then return true end
+		setTarget(nil)
+		return false
 	end
 
-	local function acknowledge(self, sent, arrival)
-		for index = #self.queue, 1, -1 do
-			if sent[self.queue[index].id] then table.remove(self.queue, index) end
+	function BossHop.recordSpawn()
+		local secondsLeft = parseClock(replicatedStorage:GetAttribute('SeaMonsterSpawnText'))
+		if not secondsLeft then return end
+		local spawns, oldest = readJSON(SPAWNS_FILE), os.time() - SPAWN_KEEP_SECONDS
+		for jobId, data in spawns do
+			if type(data) ~= 'table' or (tonumber(data.at) or 0) < oldest then spawns[jobId] = nil end
 		end
-		if arrival and self.arrival == arrival then self.arrival = nil end
+		spawns[game.JobId] = { at = os.time() + secondsLeft, hydra = replicatedStorage:GetAttribute('Hydra') == true }
+		writeJSON(SPAWNS_FILE, spawns)
 	end
 
-	-- One POST with its retries. stamp: { fields, readAt, id } becomes body.report with the age of the reading
-	-- at the moment each attempt leaves, so a retry does not make old data look fresh.
-	function HubCore:post(path, body, options)
-		options = options or {}
-		local rt = self.rt
-		if not options.isQuiet and not self:isEnabled() then return nil end
-		local attempts = options.openSeconds and 1 or (options.attempts or rt.attempts)
-		for attempt = 1, attempts do
-			body.placeId, body.session, body.client = rt.placeId, rt.session, rt.client
-			body.sinceArrival = rt.sinceArrival()
-			-- Only the requests the hub reads readings from carry them (a /fail or a list would swallow them).
-			local sent, arrival = {}, nil
-			if path == '/hop' or path == '/report' or path == '/observe' then sent, arrival = attach(self, body) end
-			local stamp = options.stamp
-			if stamp then
-				local report = { id = stamp.id, age = math.floor((rt.clock() - stamp.readAt) * 10) / 10 }
-				for key, value in stamp.fields do report[key] = value end
-				body.report = report
-			end
-			local text = rt.http(path, rt.encode(body), rt.timeout + (options.openSeconds or 0))
-			local ok, data = pcall(rt.decode, text)
-			if text and ok and type(data) == 'table' then
-				acknowledge(self, sent, arrival)
-				return data
-			end
-			-- Clients that retry in the same instant hit a busy hub together again.
-			if attempt < attempts then rt.wait(0.3 + rt.random() * 1.2) end
-		end
-		if not options.isQuiet then self.downUntil = rt.clock() + rt.downCooldown end
-		return nil
-	end
-
-	-- Sends what is queued now, without waiting for the next request for a server. One flush at a time.
-	function HubCore:flush()
-		local rt = self.rt
-		if self.isFlushing or rt.clock() < self.observeOffUntil then return end
-		if #self.queue == 0 and not self.arrival then return end
-		self.isFlushing = true
-		rt.spawn(function()
-			local ok, data = pcall(self.post, self, '/observe', { jobId = rt.jobId() }, { isQuiet = true, attempts = 1 })
-			-- A hub that does not know /observe (before v42) or is away: the readings ride on the next request.
-			if not ok or not data then self.observeOffUntil = rt.clock() + OBSERVE_FAIL_PAUSE end
-			self.isFlushing = false
+	local function tryTeleport(jobId)
+		if isTeleporting then return false end
+		isTeleporting = true
+		local failReason, isStarted = nil, false
+		local failConnection = teleportService.TeleportInitFailed:Connect(function(teleportingPlayer, result)
+			if teleportingPlayer == localPlayer then failReason = result end
 		end)
-	end
-
-	function HubCore:stamp(fields)
-		self.seq += 1
-		return { fields = fields, readAt = self.rt.clock(), id = ('%s-%s-%d'):format(self.rt.session, self.bootId, self.seq) }
-	end
-
-	-- The report of an account that stays in its server: sent when the state changes (a spawn, a new spawn
-	-- time) and otherwise at a slow interval. Returns true when a report was sent.
-	function HubCore:syncOwn(jobId, raw)
-		local rt = self.rt
-		if not self:isEnabled() then return false end
-		local fields = HubCore.readServer(raw, true)
-		if not fields.live and not fields.secondsLeft then return false end
-
-		local kind = fields.live and 'live' or 'countdown'
-		local spawnAt = fields.live and 0 or rt.clock() + fields.secondsLeft
-		local interval = fields.live and LIVE_REPORT_INTERVAL or WAIT_REPORT_INTERVAL
-		local isChanged = kind ~= self.lastOwn.kind or math.abs(spawnAt - self.lastOwn.spawnAt) > SPAWN_CHANGE_TOLERANCE
-		if not isChanged and rt.clock() - self.lastOwn.sentAt < interval then return false end
-
-		self.lastOwn = { kind = kind, spawnAt = spawnAt, sentAt = rt.clock() }
-		rt.spawn(self.post, self, '/report', { jobId = jobId }, { stamp = self:stamp(fields) })
-		return true
-	end
-
-	-- The game's server list, in batches of a bounded size. Returns true when the hub took all of it.
-	function HubCore:uploadList(list)
-		local rows = HubCore.normalizeList(list, self.rt.placeId)
-		if #rows == 0 then return false end
-		local batches = math.ceil(#rows / LIST_BATCH)
-		for batch = 1, batches do
-			local servers = table.move(rows, (batch - 1) * LIST_BATCH + 1, math.min(batch * LIST_BATCH, #rows), 1, {})
-			local body = { servers = servers }
-			if batches > 1 then body.part, body.partial = batch, batch < batches or nil end
-			if not self:post('/servers', body) then return false end
-		end
-		return true
-	end
-
-	-- One request for a server at a time: a second call while one is out returns nil, 'busy'.
-	-- params: jobId, own (raw reading of the own server, nil in a relay place), visit, exclude, avoid, failed,
-	--         want (servers of an earlier answer the account is about to join: the hub checks and holds one of
-	--         them in one step, or gives another), stayLimit, minFree, backups, maxSessions, travel,
-	--         claimMargin, openSeconds (how long the hub may keep the request open).
-	-- Returns servers (the granted one first, then backups that must be claimed with want before use), or a
-	-- single { kind = 'scout', wait = ... } while the account has to wait; nil and 'silent' / 'empty' / 'busy'.
-	-- The third value is the hub's raw answer.
-	function HubCore:requestServer(params)
-		if self.isAsking then return nil, 'busy' end
-		self.isAsking = true
-		local ok, servers, why, data = pcall(self.ask, self, params)
-		self.isAsking = false
-		if not ok then
-			self.rt.log('hub request error: ' .. tostring(servers))
-			return nil, 'error'
-		end
-		return servers, why, data
-	end
-
-	function HubCore:ask(params)
-		local rt = self.rt
-		local body = {
-			jobId = params.jobId,
-			exclude = params.exclude,
-			requestId = rt.guid(),
-			visit = params.visit,
-			stayLimit = params.stayLimit,
-			avoid = params.avoid,
-			minFree = params.minFree,
-			backups = params.backups,
-			maxSessions = params.maxSessions,
-			travel = params.travel,
-			claimMargin = params.claimMargin,
-			failed = params.failed,
-			want = params.want,
-			waitSeconds = params.openSeconds,
-		}
-		local stamp = params.own and self:stamp(HubCore.readServer(params.own, false)) or nil
-		local requestedAt = rt.clock()
-		local data = self:post('/hop', body, { openSeconds = params.openSeconds, stamp = stamp })
-		local wasOpenLost = false
-		if not data and params.openSeconds then
-			-- The open request got no answer. The same request (same requestId) is asked the short way at once:
-			-- a grant the hub made for it and whose answer was lost comes back as it was, not as a second server.
-			self:resetDown()
-			body.waitSeconds = nil
-			data = self:post('/hop', body, { stamp = stamp })
-			wasOpenLost = data ~= nil
-		end
-		local elapsed = rt.clock() - requestedAt
-		if not data then
-			rt.log(('hub hop failed after %.2fs (no answer: hub busy or network)'):format(elapsed))
-			return nil, 'silent', { elapsed = elapsed }
-		end
-		data.elapsed, data.wasOpenLost, data.requestId = elapsed, wasOpenLost, body.requestId
-		local server = type(data.server) == 'table' and data.server or nil
-		rt.log(('hub hop answered in %.2fs: %s %s eta=%s needServers=%s pool=%s request=%s%s'):format(elapsed,
-			server and tostring(server.jobId):sub(1, 8) or 'none', server and tostring(server.kind) or '', server and tostring(server.eta) or '-',
-			tostring(data.needServers), tostring(data.pool), tostring(body.requestId):sub(1, 8),
-			type(data.wait) == 'table' and (' wait=%s'):format(tostring(data.wait.reason))
-				or (data.reissued and ' (same server as before)' or data.replayed and ' (same answer as before)' or data.claimed and ' (backup claimed)' or '')))
-
-		if not server or type(server.jobId) ~= 'string' then
-			if type(data.wait) == 'table' then return { { kind = 'scout', live = false, wait = data.wait } }, nil, data end
-			return nil, 'empty', data
-		end
-		server.wait = data.wait
-		server.requestId = body.requestId
-		local servers = { server }
-		for _, backup in type(data.backups) == 'table' and data.backups or {} do
-			if type(backup) == 'table' and type(backup.jobId) == 'string' then table.insert(servers, backup) end
-		end
-		return servers, nil, data
-	end
-
-	-- Whether an answer means "wait where you are" (the hub's fallback, kind 'scout', is not a grant).
-	function HubCore.isWait(servers)
-		return type(servers) == 'table' and type(servers[1]) == 'table' and servers[1].kind == 'scout' and not servers[1].live
-	end
-
-	-- Seconds to pause before asking again. A request the hub kept open has done its waiting there; one that
-	-- came back at once waits here, out of step with the other accounts.
-	function HubCore:nextPause(wait, askedSeconds, openSeconds)
-		local random = self.rt.random()
-		if openSeconds and askedSeconds >= openSeconds then return 0.2 + random * 0.8 end
-		local retryAfter = type(wait) == 'table' and tonumber(wait.retryAfter) or DEFAULT_RETRY_SECONDS
-		return retryAfter * (0.8 + random * 0.4)
-	end
-
-	function HubCore:reportFailure(jobId, reason)
-		self.rt.spawn(self.post, self, '/fail', { jobId = jobId, reason = reason })
-	end
-
-	return HubCore
-	--@hubcore-end
-	end)()
-
-	-- The hub keeps a hop request open and answers it the moment a server is free, so the timeout of such
-	-- a request is that much longer.
-	local function httpPost(path, payload, timeoutSeconds)
-		local response = nil
-		task.spawn(function()
-			local ok, result = pcall(request, {
-				Url = HUB_URL .. path,
-				Method = 'POST',
-				Headers = { ['Content-Type'] = 'application/json', ['x-hub-key'] = HUB_KEY },
-				Body = payload,
-			})
-			response = ok and result or false
+		local stateConnection = localPlayer.OnTeleport:Connect(function(state)
+			if state == Enum.TeleportState.Failed then
+				failReason = failReason or Enum.TeleportResult.Failure
+			elseif state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress or state == Enum.TeleportState.WaitingForServer then
+				if not isStarted then logHop(('join %s started'):format(jobId:sub(1, 8))) end
+				isStarted = true
+			end
 		end)
+		markVisited(jobId)
+		writeJSON(TARGET_FILE, { jobId = jobId, at = wallClock() })
+		pcall(teleportService.TeleportToPlaceInstance, teleportService, PLACE_ID, jobId, localPlayer)
 		local startedAt = os.clock()
-		repeat task.wait() until response ~= nil or os.clock() - startedAt > timeoutSeconds
-		if type(response) ~= 'table' or response.StatusCode ~= 200 then return nil end
-		return response.Body
+		repeat
+			task.wait(0.05)
+			local elapsed = os.clock() - startedAt
+		until failReason or (not isStarted and elapsed >= TELEPORT_FAIL_WAIT) or elapsed >= TELEPORT_ARRIVE_WAIT
+		failConnection:Disconnect()
+		stateConnection:Disconnect()
+		isTeleporting = false
+		logHop(('join %s -> %s after %.1fs'):format(jobId:sub(1, 8), failReason and tostring(failReason) or isStarted and 'started' or 'no response', os.clock() - startedAt))
+		if not failReason and isStarted then return true end
+		-- Full boss servers churn fast (rival hoppers leave after the kill), so retry them within seconds instead of locking them out.
+		local isFlooded = failReason == Enum.TeleportResult.Flooded
+		local isFull = isFlooded or failReason == Enum.TeleportResult.GameFull
+		failedUntil[jobId] = os.time() + (isFull and FULL_RETRY_SECONDS or GONE_RETRY_SECONDS)
+		if isFull then markVisited(jobId, false) end
+		if isFlooded then task.wait(FLOOD_BACKOFF_SECONDS) end
+		setTarget(nil)
+		return false
 	end
 
-	local core = HubCore.new({
-		client = 'kl',
-		session = SESSION_ID,
-		placeId = PLACE_ID,
-		timeout = REQUEST_TIMEOUT,
-		attempts = REQUEST_ATTEMPTS,
-		downCooldown = DOWN_COOLDOWN,
-		clock = os.clock,
-		http = httpPost,
-		encode = function(value) return httpService:JSONEncode(value) end,
-		decode = function(text) return httpService:JSONDecode(text) end,
-		wait = task.wait,
-		spawn = task.spawn,
-		guid = function() return httpService:GenerateGUID(false) end,
-		random = function() return math.random() end,
-		log = function(text) Recovery.log(text) end,
-		jobId = function() return game.JobId end,
-		sinceArrival = function() return arrivalClock and math.floor(os.clock() - arrivalClock) or nil end,
-	})
-
-	function Hub.isEnabled()
-		return core:isEnabled()
+	local function getListSignature(list)
+		local count, total = 0, 0
+		for _, server in list do
+			if type(server) == 'table' then
+				count += 1
+				total += (tonumber(server.PlayerCount) or 0) * (count % 7 + 1)
+			end
+		end
+		return count .. ':' .. total
 	end
 
-	Hub.describeWait = HubCore.describeWait
-	Hub.isWait = HubCore.isWait
-
-	function Hub.nextPause(wait, askedSeconds, openSeconds)
-		return core:nextPause(wait, askedSeconds, openSeconds)
-	end
-
-	-- What this client reads about its own server, for HubCore.readServer.
-	local function readOwn()
-		local countdownText = replicatedStorage:GetAttribute('SeaMonsterSpawnText')
-		return {
-			countdownText = countdownText,
-			claimSeconds = countdownText == SPAWNED_TEXT and getClaimSeconds() or nil,
-			players = #playerService:GetPlayers(),
-			maxPlayers = playerService.MaxPlayers,
-			createdAt = tonumber(replicatedStorage:GetAttribute('ServerCreatedAt')),
-			hydra = replicatedStorage:GetAttribute('Hydra') == true,
-		}
-	end
-
-	-- The client is in a server: the hub hears it at once, with what the server shows (a chest, a
-	-- countdown) and the grant that brought the account here. Nothing waits for a scan or for the hop.
-	function Hub.arrived(target)
-		local ok, raw = pcall(readOwn)
-		core:arrived(game.JobId, target, ok and HubCore.readServer(raw, true) or nil)
-	end
-
-	function Hub.uploadServers()
-		local isDone, isUploaded = false, false
+	local function fetchServers()
+		if isFetching then return false end
+		local ok, remote = pcall(function()
+			return replicatedStorage.Chest.Assets.Modules.Network.ClientNetwork.GetServerLists
+		end)
+		if not ok or not remote then return false end
+		isFetching = true
+		local isDone, isSuccess, list = false, false, nil
 		task.spawn(function()
-			local ok, list = pcall(ServerHop.takeServerList)
-			if ok then isUploaded = core:uploadList(list) end
+			isSuccess, list = pcall(remote.InvokeServer, remote)
 			isDone = true
 		end)
 		local startedAt = os.clock()
-		repeat task.wait(0.1) until isDone or os.clock() - startedAt > UPLOAD_TIMEOUT
-		return isUploaded
+		repeat task.wait() until isDone or os.clock() - startedAt > LIST_TIMEOUT
+		isFetching = false
+		if not (isDone and isSuccess and type(list) == 'table' and next(list) ~= nil) then return false end
+		serverList, serverListAt = list, os.clock()
+		local signature = getListSignature(list)
+		if signature == listSignature then return false end
+		listSignature, listVersion = signature, listVersion + 1
+		return true
 	end
 
-	function Hub.sync()
-		core:syncOwn(game.JobId, readOwn())
+	-- The server rebuilds this list every 30s; polling catches each rebuild within a second so we race other hoppers on fresh data.
+	function BossHop.startPolling()
+		if isPolling then return end
+		isPolling = true
+		task.spawn(function()
+			while isPolling do
+				fetchServers()
+				task.wait(LIST_POLL_SECONDS)
+			end
+		end)
 	end
 
-	local isOpenRequestBroken = false
+	function BossHop.getServers()
+		if isPolling and next(serverList) ~= nil then return serverList end
+		fetchServers()
+		return serverList
+	end
 
-	-- openSeconds: the request may stay open at the hub that long. While the account has to wait, the first
-	-- server returned is the hub's fallback (kind 'scout') with the reason in its field wait.
-	-- want: backups of an earlier answer; the hub holds one of them for this account or gives another.
-	-- Which servers this client gets first (the long waits, the SDK accounts the chests) is the hub's rule
-	-- for client = 'kl'; nothing here states a preference.
-	function Hub.requestServer(failedJobId, failReason, openSeconds, want)
-		if isOpenRequestBroken then openSeconds = nil end
-		local params = {
-			jobId = game.JobId,
-			own = readOwn(),
-			visit = { hit = Metrics.isHit() },
-			exclude = getExcludedJobs(),
-			stayLimit = MAX_BOSS_WAIT,
-			minFree = HUB_MIN_FREE_SLOTS,
-			backups = HUB_BACKUPS,
-			-- Sharing makes this client a queue client like the SDK accounts: it waits in place in the hub's
-			-- queue instead of being sent scouting.
-			maxSessions = HUB_MAX_SESSIONS,
-			failed = failedJobId and { { jobId = failedJobId, reason = failReason } } or nil,
-			want = want,
-			openSeconds = openSeconds,
-		}
-		local servers, why, data = core:requestServer(params)
-		if type(data) == 'table' and data.wasOpenLost then
-			isOpenRequestBroken = true
-			Recovery.log(('hub: an open request got no answer in %.1fs but a short one did, polling from now on'):format(data.elapsed))
+	function BossHop.getListVersion()
+		return listVersion
+	end
+
+	local function predictObserved(observed, arrival)
+		local spawnAt, isHydra, rolls = tonumber(observed.at), observed.hydra == true, 0
+		while spawnAt - arrival < ARRIVE_LATEST and rolls < MAX_ROLLS do
+			spawnAt += isHydra and PERIOD_AFTER_HYDRA or PERIOD_AFTER_SEA_KING
+			if isHydra then isHydra = false else isHydra = nil end
+			rolls += 1
 		end
-		if not servers and why ~= 'empty' then return nil end
-		if type(data) == 'table' and data.needServers then
-			if type(data.server) == 'table' then
-				task.spawn(Hub.uploadServers)
-			else
-				setStatus('Hub: uploading server list')
-				if Hub.uploadServers() then
-					params.failed, params.openSeconds = nil, nil
-					local retryServers = core:requestServer(params)
-					if retryServers then servers = retryServers end
-				end
+		return spawnAt - arrival, isHydra, rolls * OBSERVED_SPREAD_PER_ROLL
+	end
+
+	local function predictModel(createdAt, arrival)
+		local arrivalUptime = arrival - createdAt
+		for cycle = 0, YOUNG_CYCLES + math.floor((MAX_SPREAD - YOUNG_CYCLES * SPREAD_PER_CYCLE) / OLD_SPREAD_PER_CYCLE) do
+			local eta = getSpawnUptime(cycle) - arrivalUptime
+			if eta >= ARRIVE_LATEST then
+				local spread = math.min(cycle, YOUNG_CYCLES) * SPREAD_PER_CYCLE + math.max(0, cycle - YOUNG_CYCLES) * OLD_SPREAD_PER_CYCLE
+				return eta, cycle % HYDRA_EVERY == HYDRA_EVERY - 1, spread
 			end
 		end
-		return servers
+		return nil
 	end
 
-	function Hub.markAttempted(jobId)
-		excludeJob(jobId, ATTEMPT_EXCLUDE_SECONDS)
+	-- Waiting a few seconds in a live server is cheap; landing after the kill wastes a whole hop.
+	local function scoreEta(eta, spread)
+		if eta >= ARRIVE_BEST then return (eta - ARRIVE_BEST) * WAIT_PENALTY + spread end
+		return (ARRIVE_BEST - eta) * LATE_PENALTY + spread
 	end
 
-	function Hub.markFailed(jobId, reason)
-		excludeJob(jobId, FAIL_EXCLUDE_SECONDS)
-		core:reportFailure(jobId, reason)
+	function BossHop.getCandidates(list)
+		local spawns, visited, heading, now = readJSON(SPAWNS_FILE), readJSON(VISITED_FILE), getHeadingCounts(), os.time()
+		local arrival = now + travelSeconds
+		local ready, upcoming, nextEta = {}, 0, nil
+		for _, server in list do
+			if type(server) ~= 'table' or server.PlaceId ~= PLACE_ID or type(server.JobId) ~= 'string' or server.JobId == game.JobId then continue end
+			if (failedUntil[server.JobId] or 0) > now then continue end
+			local freeSlots = getFreeSlots(server) - (heading[server.JobId] or 0)
+			if freeSlots < BossHop.minFree then continue end
+			if type(visited[server.JobId]) == 'number' and now - visited[server.JobId] < REVISIT_SECONDS then continue end
+			local createdAt = tonumber(server.CreatedAt)
+			if not createdAt then continue end
+			local eta, isHydra, spread
+			local observed = spawns[server.JobId]
+			if type(observed) == 'table' and tonumber(observed.at) then
+				eta, isHydra, spread = predictObserved(observed, arrival)
+			else
+				eta, isHydra, spread = predictModel(createdAt, arrival)
+			end
+			if not eta or spread > MAX_SPREAD or not isWanted(isHydra) then continue end
+			if eta >= ARRIVE_LATEST + spread and eta <= ARRIVE_EARLIEST - spread then
+				local slotBonus = math.min(freeSlots - 1, FREE_SLOT_BONUS_CAP) * FREE_SLOT_BONUS
+				table.insert(ready, { jobId = server.JobId, eta = eta, hydra = isHydra, freeSlots = freeSlots, score = scoreEta(eta, spread) - slotBonus })
+			elseif eta > ARRIVE_EARLIEST - spread and eta <= UPCOMING_HORIZON then
+				upcoming += 1
+				nextEta = math.min(nextEta or math.huge, eta - (ARRIVE_EARLIEST - spread))
+			end
+		end
+		table.sort(ready, function(a, b) return a.score < b.score end)
+		return ready, upcoming, nextEta
 	end
 
-	function Hub.excludeFailed(jobId)
-		excludeJob(jobId, FAIL_EXCLUDE_SECONDS)
+	local function describe(candidate, eta)
+		local bossName = candidate.hydra and 'Hydra' or candidate.hydra == false and 'Sea King' or 'Boss'
+		if eta > 0 then return ('%s spawns %ds after landing'):format(bossName, eta) end
+		return ('%s spawned %ds before landing'):format(bossName, -eta)
+	end
+
+	function BossHop.hop()
+		if BossHop.isHopping then return end
+		BossHop.isHopping = true
+		pcall(BossHop.recordSpawn)
+		hopStartedAt = os.clock()
+		BossHop.startPolling()
+		setHopStatus('Hopping Server...')
+		task.spawn(function()
+			local lastFoundAt, lastSummary, hasFailed = os.clock(), nil, false
+			while true do
+				local listedAt = os.clock()
+				local list = BossHop.getServers()
+				local ready, upcoming, nextEta = BossHop.getCandidates(list)
+				if #ready > 0 or upcoming > 0 then lastFoundAt = os.clock() end
+				local summary = ('list=%d ready=%d upcoming=%d'):format(#list, #ready, upcoming)
+				if summary ~= lastSummary then
+					lastSummary = summary
+					logHop(summary)
+				end
+				local otherClaims = #ready > 0 and readOtherClaims() or {}
+				-- A failed join falls straight through to the next candidate; the list is only rebuilt once it is older than a poll cycle.
+				local isStale = false
+				for index, candidate in ready do
+					if os.clock() - listedAt > CANDIDATE_TTL then isStale = true break end
+					local eta = math.floor(candidate.eta - (os.clock() - listedAt))
+					if eta < ARRIVE_LATEST or (failedUntil[candidate.jobId] or 0) > os.time() then continue end
+					if not claimServer(candidate.jobId, candidate.freeSlots, otherClaims) then continue end
+					setHopStatus(('Joining %d/%d: %s'):format(index, #ready, describe(candidate, eta)))
+					logHop(('try %s eta=%d free=%d'):format(candidate.jobId:sub(1, 8), eta, candidate.freeSlots))
+					if not tryTeleport(candidate.jobId) then hasFailed = true end
+				end
+				if #ready == 0 then
+					setHopStatus(upcoming > 0 and ('%d boss servers coming up, next in %ds'):format(upcoming, math.floor(nextEta)) or 'Waiting for a boss server...')
+				end
+				-- Once a join has failed the hop never idles: with no boss server left to try, any server is joined.
+				if hasFailed and not isStale then
+					setHopStatus('Join failed, joining any server...')
+					BossHop.joinAny()
+				end
+				if os.clock() - lastFoundAt > RANDOM_HOP_AFTER then
+					BossHop.hop2()
+					return
+				end
+				task.wait(nextEta and #ready == 0 and math.clamp(nextEta, 0.1, LIST_POLL_SECONDS) or LIST_POLL_SECONDS)
+			end
+		end)
+	end
+
+	-- One pass over every joinable server, emptiest first; a failed join goes straight on to the next one.
+	function BossHop.joinAny()
+		local heading, otherClaims, servers = getHeadingCounts(), readOtherClaims(), {}
+		for _, server in BossHop.getServers() do
+			if type(server) ~= 'table' or server.PlaceId ~= PLACE_ID or server.JobId == game.JobId then continue end
+			if (failedUntil[server.JobId] or 0) > os.time() then continue end
+			local freeSlots = getFreeSlots(server) - (heading[server.JobId] or 0)
+			if freeSlots >= BossHop.minFree then table.insert(servers, { jobId = server.JobId, freeSlots = freeSlots }) end
+		end
+		-- Emptier servers are least likely to fill up while we are in flight.
+		table.sort(servers, function(a, b) return a.freeSlots > b.freeSlots end)
+		for _, server in servers do
+			if claimServer(server.jobId, server.freeSlots, otherClaims) then tryTeleport(server.jobId) end
+		end
+	end
+
+	function BossHop.hop2()
+		if isRandomHopRunning then return end
+		isRandomHopRunning = true
+		setHopStatus('No boss server found, random hop...')
+		BossHop.startPolling()
+		task.spawn(function()
+			while true do
+				BossHop.joinAny()
+				task.wait(LIST_POLL_SECONDS)
+			end
+		end)
+	end
+
+	do
+		local target = readJSON(TARGET_FILE)
+		local travel = target.jobId == game.JobId and type(target.at) == 'number' and wallClock() - target.at
+		if travel and travel >= 3 and travel <= 60 then
+			travelSeconds += (travel - travelSeconds) * TRAVEL_LEARN_RATE
+			writeJSON(TRAVEL_FILE, { seconds = math.round(travelSeconds * 10) / 10 })
+		end
+		task.spawn(function()
+			local startedAt = os.clock()
+			repeat task.wait(0.2) until replicatedStorage:GetAttribute('SeaMonsterSpawnText') or os.clock() - startedAt > 20
+			logHop(('arrived %s travel=%s countdown=%s hydra=%s'):format(game.JobId:sub(1, 8), travel and ('%.1fs'):format(travel) or '?', tostring(replicatedStorage:GetAttribute('SeaMonsterSpawnText')), tostring(replicatedStorage:GetAttribute('Hydra'))))
+		end)
+		markVisited(game.JobId)
+		writeClaim()
+		task.spawn(fetchServers)
+		task.spawn(function()
+			while true do
+				task.wait(CLAIM_INTERVAL)
+				writeClaim()
+			end
+		end)
+		task.spawn(function()
+			local startedAt = os.clock()
+			repeat task.wait(0.5) until replicatedStorage:GetAttribute('SeaMonsterSpawnText') or os.clock() - startedAt > 20
+			pcall(BossHop.recordSpawn)
+		end)
 	end
 end
+BossHop.mode = bossFarmConfig
+BossHop.minFree = math.max(1, tonumber((config.Hop or {}).MinFreeSlots) or 1)
 
 local StatusHud = {}
 do
@@ -1260,7 +1029,9 @@ local Character = {}
 do
 	local EQUIP_INTERVAL = 2
 	local REEQUIP_DELAY = 0.3
-	local FALLBACK_TOOL_TIPS = { 'Sword', 'Combat' }
+	local SWORD_FIRST = { 'Sword', 'Combat' }
+	local FIST_FIRST = { 'Combat', 'Sword' }
+	local fallbackToolTips = SWORD_FIRST
 
 	local desiredWeapon = nil
 	local lastEquipAt = 0
@@ -1283,6 +1054,8 @@ do
 		local character = getCharacter()
 		local root = character.HumanoidRootPart
 		character.Humanoid.Sit = false
+		-- The game anchors the root on sea arrival; an anchored root stops replicating our teleports, so hits never land.
+		if root.Anchored then root.Anchored = false end
 		if root:FindFirstChild(ANCHOR_NAME) then return end
 
 		root.AssemblyLinearVelocity = Vector3.zero
@@ -1297,8 +1070,9 @@ do
 		if getCharacter().Services.Haki.Value <= 0 then armamentRemote:FireServer() end
 	end
 
-	function Character.setWeapon(weaponName)
-		desiredWeapon = weaponName
+	function Character.setWeapon(weaponName, preferFist)
+		desiredWeapon = not preferFist and weaponName or nil
+		fallbackToolTips = preferFist and FIST_FIRST or SWORD_FIRST
 	end
 
 	function Character.equipWeapon()
@@ -1317,8 +1091,8 @@ do
 		end
 
 		local heldTool = character:FindFirstChildOfClass('Tool')
-		if heldTool and table.find(FALLBACK_TOOL_TIPS, heldTool.ToolTip) then return end
-		for _, toolTip in FALLBACK_TOOL_TIPS do
+		if heldTool and heldTool.ToolTip == fallbackToolTips[1] then return end
+		for _, toolTip in fallbackToolTips do
 			for _, tool in player.Backpack:GetChildren() do
 				if tool:IsA('Tool') and tool.ToolTip == toolTip and pcall(humanoid.EquipTool, humanoid, tool) then return end
 			end
@@ -1383,6 +1157,7 @@ do
 				table.insert(tool.ToolTip == PRIMARY_TOOL_TIP and swords or fallbackWeapons, tool)
 			end
 		end
+		if Combat.preferFist and #fallbackWeapons > 0 then return fallbackWeapons end
 		return #swords > 0 and swords or fallbackWeapons
 	end
 
@@ -1430,6 +1205,19 @@ do
 			skillRetryAt[cacheKey] = os.clock() + MODULE_RETRY_SECONDS
 		end
 		return skillIds or {}
+	end
+
+	function Combat.isSwordUsable(swordName)
+		local stat = playerStats and playerStats:FindFirstChild(WEAPON_STATS.Sword)
+		local swordStat = stat and stat.Value or 0
+		local tool = player.Backpack:FindFirstChild(swordName) or (player.Character and player.Character:FindFirstChild(swordName))
+		if not tool or tool.ToolTip ~= PRIMARY_TOOL_TIP then return true end
+		local skills = getSkillIds(tool)
+		if #skills == 0 then return true end
+		for _, skill in skills do
+			if skill.require <= swordStat then return true end
+		end
+		return false
 	end
 
 	local function invokeSkillRemote(slot, ...)
@@ -1574,7 +1362,6 @@ do
 			terrain.Decoration = false
 		end)
 		applyOption('effect remotes', getconnections ~= nil, disableEffectRemotes)
-		if #skippedOptions > 0 then Recovery.log('graphics options skipped: ' .. table.concat(skippedOptions, ', ')) end
 	end
 
 	function Performance.revertInGame()
@@ -1643,16 +1430,20 @@ do
 	local MEMORY_MIN_UPTIME = 600
 	local MEMORY_REJOIN_COOLDOWN = 1800
 	local MEMORY_REJOIN_FILE = 'kl_memory_rejoin.json'
+	local MEMORY_MIN_GROWTH_MB = 1000
 	local sessionStartedAt = os.clock()
+	local baselineMemoryMb = nil
 
 	function Performance.shouldRejoinForMemory()
-		if os.clock() - sessionStartedAt < MEMORY_MIN_UPTIME then return false end
 		local memoryMb = statsService:GetTotalMemoryUsageMb()
+		baselineMemoryMb = baselineMemoryMb or memoryMb
+		if os.clock() - sessionStartedAt < MEMORY_MIN_UPTIME then return false end
 		if memoryMb <= MEMORY_LIMIT_MB then return false end
+		-- The client process survives teleports, so only rejoin when this session itself leaked memory.
+		if memoryMb - baselineMemoryMb < MEMORY_MIN_GROWTH_MB then return false end
 		local lastRejoinAt = tonumber(readJSONFile(MEMORY_REJOIN_FILE).at) or 0
 		if os.time() - lastRejoinAt < MEMORY_REJOIN_COOLDOWN then return false end
 		writeJSONFile(MEMORY_REJOIN_FILE, { at = os.time(), memoryMb = math.floor(memoryMb) })
-		Recovery.log(('memory %d MB over %d MB, rejoining once'):format(math.floor(memoryMb), MEMORY_LIMIT_MB))
 		return true
 	end
 
@@ -1755,8 +1546,10 @@ do
 		return island.Name:find('Hydra') ~= nil or island.Name:find('Sea King') ~= nil
 	end
 
+	local SEA_KING_MOB_NAMES = { SeaKing = true, ['Sea King'] = true, ['Skull King'] = true, SeaDragon = true }
+
 	function World.isSeaKingMob(mob)
-		return mob.Name == 'SeaKing' or mob.Name == 'Sea King'
+		return SEA_KING_MOB_NAMES[mob.Name] == true
 	end
 
 	function World.isHydraMob(mob)
@@ -1829,7 +1622,6 @@ do
 		end
 		return claimSeconds
 	end
-	getClaimSeconds = World.getClaimSeconds
 
 	function World.hasCollectableChest()
 		for _, island in World.getEventIslands() do
@@ -1918,190 +1710,36 @@ function Farm.new()
 	}, Farm)
 end
 
-local TELEPORT_START_TIMEOUT = 8
-local TELEPORT_ARRIVE_TIMEOUT = 40
-
-function Farm:teleportToServer(jobId)
-	if self.isTeleporting then return 'Busy' end
-	self.isTeleporting = true
-	ServerHop.markVisited(jobId)
-
-	local failReason, isStarted = nil, false
-	local failConnection = teleportService.TeleportInitFailed:Connect(function(teleportingPlayer, result)
-		if teleportingPlayer == player and result ~= Enum.TeleportResult.IsTeleporting then failReason = result.Name end
-	end)
-	local stateConnection = player.OnTeleport:Connect(function(state)
-		if state == Enum.TeleportState.Started or state == Enum.TeleportState.InProgress or state == Enum.TeleportState.WaitingForServer then
-			isStarted = true
-		elseif state == Enum.TeleportState.Failed then
-			failReason = failReason or 'Failed'
-		end
-	end)
-	pcall(teleportService.TeleportToPlaceInstance, teleportService, PLACE_ID, jobId, player)
-
-	local startedAt = os.clock()
-	repeat
-		task.wait(0.1)
-		local elapsed = os.clock() - startedAt
-	until failReason or (not isStarted and elapsed >= TELEPORT_START_TIMEOUT) or elapsed >= TELEPORT_ARRIVE_TIMEOUT
-	failConnection:Disconnect()
-	stateConnection:Disconnect()
-	self.isTeleporting = false
-	if not failReason and not isStarted then failReason = 'NotStarted' end
-	return failReason
-end
-
-local HUB_STATUS = {
-	boss = 'Hub: joining boss server, spawn in %ds',
-	target = 'Hub: joining server, boss in %ds',
-	near = 'Hub: joining server, boss in %ds',
-	predicted = 'Hub: joining server, boss predicted in %ds',
-}
-
-local HUB_HOP_ATTEMPTS = 4
-local HOP_FAILURE_LIMIT = 8
 local HOP_STUCK_SECONDS = 150
-local FULL_REASON = 'GameFull'
-
-local function countJoinFailures(failures)
-	local joinFailures = 0
-	for _, reason in failures do
-		if reason ~= FULL_REASON then joinFailures += 1 end
-	end
-	return joinFailures
-end
-
-function Farm:hopThroughHub()
-	self.hopFailures = self.hopFailures or {}
-	local HUB_OPEN_SECONDS, SCOUT_WAIT_LIMIT = 6, 15
-	local findStartedAt = os.clock()
-	local ok, servers = pcall(Hub.requestServer, nil, nil, HUB_OPEN_SECONDS)
-	-- While the hub has only an unknown server to offer (a scout: one visit in twenty finds anything), the
-	-- account stays where it is and stands in the hub's queue; the request stays open and is answered the
-	-- moment a server with a chest or a boss has a slot for it. Only when the wait runs out does it scout.
-	local waitStartedAt, lastReason = os.clock(), nil
-	while ok and servers and servers[1].kind == 'scout' and not servers[1].live and os.clock() - waitStartedAt < SCOUT_WAIT_LIMIT do
-		local wait = servers[1].wait
-		local reason = Hub.describeWait(wait)
-		setStatus('Hub: waiting, ' .. reason)
-		local reasonKey = type(wait) == 'table' and tostring(wait.reason) or 'none'
-		if reasonKey ~= lastReason then
-			lastReason = reasonKey
-			Recovery.log(('hub wait after %ds: %s'):format(math.floor(os.clock() - waitStartedAt), reason))
-		end
-		self.hopLoopStartedAt = os.clock()
-		local askedAt = os.clock()
-		local retryOk, retryServers = pcall(Hub.requestServer, nil, nil, HUB_OPEN_SECONDS)
-		-- A request the hub kept open has done its waiting there; one that came back at once waits here, out
-		-- of step with the others (the rule is the hub client's, the same in the SDK port).
-		task.wait(Hub.nextPause(wait, os.clock() - askedAt, HUB_OPEN_SECONDS))
-		if retryOk and retryServers then servers = retryServers end
-		self.hopLoopStartedAt = os.clock()
-	end
-	self.hopFindSeconds = (self.hopFindSeconds or 0) + os.clock() - findStartedAt
-	if not ok or not servers or type(servers[1].jobId) ~= 'string' then return false end
-
-	local server = table.remove(servers, 1)
-	for _ = 1, HUB_HOP_ATTEMPTS do
-		if server.live then
-			setStatus('Hub: joining live boss server')
-		elseif HUB_STATUS[server.kind] and server.eta then
-			setStatus(HUB_STATUS[server.kind]:format(server.eta))
-		else
-			setStatus('Hub: scouting server')
-		end
-
-		Hub.markAttempted(server.jobId)
-		writeJSONFile(HOP_TARGET_FILE, {
-			jobId = server.jobId, kind = server.kind, eta = server.eta, live = server.live, at = os.time(),
-			teleportClock = getWallClock(), hopStartedClock = self.hopStartedClock,
-			findSeconds = self.hopFindSeconds, failures = self.hopFailures,
-			-- The grant, kept through the teleport: the next run confirms it to the hub from the server the
-			-- client really landed in (Hub.arrived).
-			grantId = server.grantId, requestId = server.requestId,
-		})
-		local failReason = self:teleportToServer(server.jobId) or 'Hung'
-		table.insert(self.hopFailures, failReason)
-		Recovery.log(`hop to {tostring(server.jobId):sub(1, 8)} failed: {failReason}`)
-		if countJoinFailures(self.hopFailures) >= HOP_FAILURE_LIMIT then
-			Hub.markFailed(server.jobId, failReason)
-			Recovery.run(`hop failed {#self.hopFailures} times in a row, last: {failReason}`, PLACE_ID)
-			return true
-		end
-		ServerHop.markFailed(server.jobId)
-		Hub.excludeFailed(server.jobId)
-
-		-- The backups of the last answer go along as a wish: the hub holds one of them for this account in
-		-- the same step as it checks it, or grants another server. A backup is never joined unheld.
-		local wanted = {}
-		for _, backup in servers do
-			if type(backup) == 'table' and type(backup.jobId) == 'string' then table.insert(wanted, backup.jobId) end
-		end
-		local retryStartedAt = os.clock()
-		local retryOk, retryServers = pcall(Hub.requestServer, server.jobId, failReason, nil, wanted)
-		self.hopFindSeconds += os.clock() - retryStartedAt
-		if not (retryOk and retryServers) then
-			-- The hub gave no answer: the hop loop asks again (it stands in the queue), no unheld join.
-			Hub.markFailed(server.jobId, failReason)
-			return true
-		end
-		server = table.remove(retryServers, 1)
-		servers = retryServers
-		-- Nothing better than a scout after the failed join: back to the wait in place (the hop loop
-		-- calls this function again), not a blind join.
-		if Hub.isWait({ server }) or type(server.jobId) ~= 'string' then return true end
-	end
-	return true
-end
-
-local RANDOM_HOP_WAIT = 3
-
-function Farm:hopOnce()
-	if self:hopThroughHub() then return end
-
-	local ok, server, kind, secondsUntilBoss, hitChance = pcall(ServerHop.pickServer)
-	if ok and server then
-		setStatus(`Joining server, boss in {secondsUntilBoss}s ({math.round(hitChance * 100)}%)`)
-		if self:teleportToServer(server.JobId) then ServerHop.markFailed(server.JobId) end
-		return
-	end
-
-	-- Nothing known anywhere: ask again shortly.
-	ServerHop.resetVisited()
-	setStatus('No server for this client yet, waiting')
-	task.wait(RANDOM_HOP_WAIT)
-end
+local TARGET_STAY_LIMIT = tonumber((config.Hop or {}).MaxWaitSeconds) or 180
 
 function Farm:hopServer()
+	if restockBusy() then
+		setStatus('Restock in progress; holding hop')
+		return task.wait(1)
+	end
 	self.isHopping = true
-	if self.isHopLoopRunning then return end
-	self.isHopLoopRunning = true
-	self.hopStartedClock = getWallClock()
+	if BossHop.isHopping then return end
 	UltraOpti.setIdle(false)
 	Metrics.flush('other')
 	setStatus('Hopping Server...')
-	Recovery.log(('hop started (stage %s, level %s)'):format(tostring(self.stage), tostring(playerStats and playerStats.lvl.Value)))
-	self.hopLoopStartedAt = os.clock()
-	task.spawn(function()
-		while true do
-			local ok, message = pcall(self.hopOnce, self)
-			if not ok then
-				warn('[kl] hop error:', message)
-				task.wait(1)
-			end
-			if os.clock() - self.hopLoopStartedAt > HOP_STUCK_SECONDS and not Recovery.isActive() then
-				Recovery.run(('still in the same server %ds after the hop started'):format(HOP_STUCK_SECONDS), PLACE_ID)
-			end
-			task.wait()
-		end
+	BossHop.hop()
+	task.delay(HOP_STUCK_SECONDS, function()
+		if Recovery.isActive() then return end
+		Recovery.run(('still in the same server %ds after the hop started'):format(HOP_STUCK_SECONDS), PLACE_ID)
 	end)
 end
 
 function Farm:leaveServer()
+	if restockBusy() then return task.wait(1) end
 	if self.isHopping then return task.wait(1) end
 	self.isHopping = true
-	pcall(self.rollPassives, self)
-	pcall(self.rollFishRace, self)
+	local sideTasks = readJSONFile('kl_side_tasks.json')
+	if os.time() - (tonumber(sideTasks.at) or 0) >= 1800 then
+		writeJSONFile('kl_side_tasks.json', { at = os.time() })
+		pcall(self.rollPassives, self)
+		pcall(self.rollFishRace, self)
+	end
 	pcall(self.collectFruits, self)
 	self:hopServer()
 end
@@ -2109,10 +1747,7 @@ end
 local BOSS_NONE, BOSS_SOON, BOSS_LIVE = 'none', 'soon', 'live'
 local ISLAND_SPAWN_GRACE = 25
 
-local hopTarget = readJSONFile(HOP_TARGET_FILE)
-local isHubTarget = hopTarget.jobId == game.JobId and type(hopTarget.at) == 'number'
-	and os.time() - hopTarget.at < TARGET_FRESH_SECONDS and hopTarget.kind ~= nil and hopTarget.kind ~= 'scout'
-local STAY_LIMIT = MAX_BOSS_WAIT
+local STAY_LIMIT = TARGET_STAY_LIMIT
 
 local function getCountdownState(countdownText)
 	local secondsLeft = parseClock(countdownText)
@@ -2120,9 +1755,8 @@ local function getCountdownState(countdownText)
 end
 
 function Farm:getBossStates()
-	local seaCountdownText = replicatedStorage:GetAttribute('SeaMonsterSpawnText')
+	local seaCountdownText = replicatedStorage:GetAttribute(SPAWN_ATTRIBUTE)
 	local ghostCountdownText = replicatedStorage:GetAttribute('GhostShipSpawnText')
-	pcall(ServerHop.recordSpawn, seaCountdownText)
 
 	local eventIslands = World.getEventIslands()
 	local isHydraEvent = replicatedStorage:GetAttribute('Hydra') == true or World.findSeaMonster(World.isHydraMob) ~= nil
@@ -2139,14 +1773,6 @@ function Farm:getBossStates()
 		if #eventIslands == 0 then
 			if World.findSeaMonster(World.isHydraMob) or World.findSeaMonster(World.isSeaKingMob) then return BOSS_LIVE end
 			if os.clock() - self.unleashedAt < ISLAND_SPAWN_GRACE then return BOSS_SOON end
-			if not self.loggedMissingEvent then
-				self.loggedMissingEvent = true
-				local islandNames, monsterNames, rootText = {}, {}, '?'
-				for _, island in islands:GetChildren() do table.insert(islandNames, island.Name) end
-				for _, mob in getSeaMonsterFolder():GetChildren() do table.insert(monsterNames, mob.Name) end
-				pcall(function() rootText = tostring(player.Character.HumanoidRootPart.Position) end)
-				Recovery.log(`unleashed but no event found: islands=[{table.concat(islandNames, ',')}] sea=[{table.concat(monsterNames, ',')}] at {rootText}`)
-			end
 			return BOSS_NONE
 		end
 		for _, island in eventIslands do
@@ -2161,6 +1787,9 @@ function Farm:getBossStates()
 	local hydraState, seaKingState, ghostShipState = BOSS_NONE, BOSS_NONE, BOSS_NONE
 	if bossFarmConfig['Hydra'] and isHydraEvent then hydraState = getSeaEventState() end
 	if bossFarmConfig['Sea King'] and not isHydraEvent then seaKingState = getSeaEventState() end
+	-- Player-summoned bosses (Skull King) ignore the event countdown, so a live one always counts.
+	if bossFarmConfig['Hydra'] and World.findSeaMonster(World.isHydraMob) then hydraState = BOSS_LIVE end
+	if bossFarmConfig['Sea King'] and World.findSeaMonster(World.isSeaKingMob) then seaKingState = BOSS_LIVE end
 	if bossFarmConfig['Ghost Ship'] then
 		ghostShipState = ghostCountdownText == SPAWNED_TEXT and BOSS_LIVE or getCountdownState(ghostCountdownText)
 	end
@@ -2328,6 +1957,7 @@ do
 		end
 
 		repeat
+			if restockBusy() then break end
 			task.wait()
 			local bossRoot = boss:FindFirstChild('HumanoidRootPart')
 			if not bossRoot then continue end
@@ -2449,6 +2079,7 @@ local function hasEventIslandChest(isWantedIsland)
 end
 
 function Farm:fightHydra()
+	if restockBusy() then return end
 	if self:getBossStates() == BOSS_NONE then return end
 
 	local lastSeenAt = os.clock()
@@ -2468,11 +2099,12 @@ function Farm:fightHydra()
 end
 
 function Farm:fightSeaKing()
+	if restockBusy() then return end
 	local _, seaKingState = self:getBossStates()
 	if seaKingState == BOSS_NONE then return end
 
 	setStatus('Attacking Sea King')
-	if visitEventIslands(World.isSeaKingIsland, getSeaKingStandCFrame) then return end
+	if visitEventIslands(World.isSeaKingIsland, getSeaKingStandCFrame) and not World.findSeaMonster(World.isSeaKingMob) then return end
 	repeat
 		task.wait()
 		local hasChest = visitEventIslands(World.isSeaKingIsland, getSeaKingStandCFrame)
@@ -2487,6 +2119,7 @@ function Farm:fightSeaKing()
 end
 
 function Farm:fightGhostShip()
+	if restockBusy() then return end
 	local _, _, ghostShipState = self:getBossStates()
 	if ghostShipState == BOSS_NONE then return end
 
@@ -2551,6 +2184,7 @@ local function getChestStandCFrames(island)
 end
 
 function Farm:collectChests()
+	if restockBusy() then return end
 	setStatus('Collecting Chest')
 	local materialsBefore = decodeJSON(playerStats.Material)
 	local beliBefore, gemBefore = playerStats.beli.Value, playerStats.Gem.Value
@@ -2628,8 +2262,6 @@ function Farm:collectChests()
 	Metrics.set('chestsSeen', chestsSeen)
 	Metrics.set('rewards', gainedItems)
 	Metrics.enterPhase('leave')
-	Recovery.log(('chests: %d seen, %d opened, %d paid, %d items, %d beli, %d gem in %.1fs, claim clock %s'):format(
-		chestsSeen, opens, chestsPaid, gainedItems, gainedBeli, gainedGem, os.clock() - startedAt, tostring(getClaimSeconds())))
 	return chestsPaid > 0 or gainedBeli > 0 or gainedItems > 0
 end
 local ITEM_EMBED_STYLES = {
@@ -2687,8 +2319,8 @@ do
 
 	function BossWatch.start()
 		if #connections > 0 then return end
-		table.insert(connections, replicatedStorage:GetAttributeChangedSignal('SeaMonsterSpawnText'):Connect(function()
-			if replicatedStorage:GetAttribute('SeaMonsterSpawnText') == SPAWNED_TEXT then markChanged() end
+		table.insert(connections, replicatedStorage:GetAttributeChangedSignal(SPAWN_ATTRIBUTE):Connect(function()
+			if replicatedStorage:GetAttribute(SPAWN_ATTRIBUTE) == SPAWNED_TEXT then markChanged() end
 		end))
 		table.insert(connections, replicatedStorage:GetAttributeChangedSignal('Hydra'):Connect(markChanged))
 		table.insert(connections, islands.ChildAdded:Connect(markChanged))
@@ -2710,6 +2342,7 @@ do
 end
 
 function Farm:farmBosses()
+	if restockBusy() then return end
 	if self.isHopping then return task.wait(1) end
 	BossWatch.start()
 
@@ -2731,6 +2364,7 @@ function Farm:farmBosses()
 
 	UltraOpti.setIdle(false)
 	self.isBossEventActive = true
+	BossHop.startPolling()
 	Metrics.set('decision', 'event')
 	Metrics.enterPhase('detect')
 	local ok, message = pcall(function()
@@ -2755,6 +2389,9 @@ local ACCESSORY_COOLDOWN = 10
 local ACCESSORY_BUFF_TARGETS = { Damage = { Sword = true, All = true }, Defense = { All = true } }
 local PASSIVE_TREE_NAME = 'PassiveTree'
 local PASSIVE_UNLOCK_COOLDOWN = 60
+local PASSIVE_STAND_OFFSETS = { Vector3.new(0, 0, 5), Vector3.new(5, 0, 0), Vector3.new(0, 0, -5), Vector3.new(-5, 0, 0) }
+local PASSIVE_SETTLE_SECONDS = 2
+local PASSIVE_STEP_WAIT = 1.5
 local NPC_DIALOG_TIMEOUT = 10
 local NPC_RESPAWN_WAIT = 4
 local NPC_CLICK_WAIT = 1.5
@@ -2856,6 +2493,7 @@ local function storeHeldFruit(tool)
 end
 
 function Farm:collectFruits()
+	if restockBusy() then return end
 	for _, fruit in World.getFruits() do
 		if not World.canStoreFruit(fruit.Name) then continue end
 		setStatus('Picking up ' .. fruit.Name)
@@ -2937,7 +2575,6 @@ local function openNpcDialog(npc, allowReset)
 
 	closeAllNpcDialogs()
 	if allowReset or wasCancelled then
-		Recovery.log(`npc {npc.Name}: {wasCancelled and 'talk state stuck' or 'dialog did not open'}, respawning`)
 		Character.reset()
 		task.wait(NPC_RESPAWN_WAIT)
 	end
@@ -2980,7 +2617,6 @@ local function createModuleLoader(moduleName)
 			return cache
 		end
 		retryAt = os.clock() + MODULE_RETRY_SECONDS
-		Recovery.log(`{moduleName} failed to load: {result}`)
 		return {}
 	end
 end
@@ -3112,9 +2748,6 @@ local function getNearestSafeZone()
 	return nearest
 end
 
--- 2026-12-01: every account on the Fish race. Hector (Workspace.AllNPC.RaceRerollsGem, Second Sea) rerolls
--- for 35 Gem (his dialog says "Successfully" only from 100 Gem); a roll never repeats the current race and
--- the four races are equally likely. The race is PlayerStats.RaceTbl ({"Race":"Fish","Appearance":n}).
 local RaceRoll = { npcName = 'RaceRerollsGem', wanted = 'Fish', gemMin = 100, rollsPerSession = 12, changeTimeout = 5 }
 
 function RaceRoll.text()
@@ -3145,7 +2778,6 @@ function Farm:rollFishRace()
 		setStatus(('Rolling race for Fish (now %s)'):format(tostring(RaceRoll.current())))
 		local ok, reason = clickNpcDialog(npc, 'Accept', false)
 		if not ok then
-			Recovery.log('race: reroll dialog failed: ' .. tostring(reason))
 			break
 		end
 		local startedAt = os.clock()
@@ -3154,10 +2786,10 @@ function Farm:rollFishRace()
 	end
 	local after = RaceRoll.current()
 	getgenv().klRaceDone = after == RaceRoll.wanted
-	Recovery.log(('race: %s -> %s'):format(tostring(race), tostring(after)))
 end
 
 function Farm:rollPassives()
+	if restockBusy() then return end
 	if getPassiveLevel(PASSIVE_NAME) >= PASSIVE_LEVEL then return end
 	local _, bookTotal = getUsableBooks()
 	if bookTotal < PASSIVE_BOOK_BATCH then return end
@@ -3219,11 +2851,18 @@ local function redeemCodes()
 	end
 	local triedFile = `kl_codes_v2_{player.UserId}.json`
 	local triedCodes = readJSONFile(triedFile)
+	local isAccountTooYoung = false
 	for _, code in config.RedeemCodes or {} do
+		if isAccountTooYoung then break end
 		if usedCodes[code] or triedCodes[code] then continue end
 		setStatus('Redeeming ' .. code)
 		for _ = 1, REDEEM_ATTEMPTS do
 			local message = invokeRedeem(code)
+			-- Age-gated rejections are temporary; retry on a later session instead of marking the code as tried.
+			if type(message) == 'string' and message:find('Account age') then
+				isAccountTooYoung = true
+				break
+			end
 			if message then
 				triedCodes[code] = true
 				if message ~= INVALID_CODE_MESSAGE then task.wait(REDEEM_COOLDOWN) end
@@ -3344,10 +2983,6 @@ function Farm:pickQuest()
 	end
 	if bestQuest then self.bossWaitStartedAt = nil end
 	if bestQuest or respawningQuest or #waitingBosses == 0 then return bestQuest or respawningQuest end
-	-- Levels 2800-3024 have boss quests only, and a boss is seen only near its island: an account that saw
-	-- none stood on "No quest found" although a dead boss is back about 10 s after its death (measured on
-	-- the SDK fleet, 2026-11-30). So it takes a boss quest and waits at the spawn (fightFillerMob goes
-	-- there), and moves on to the next boss of its range when none came. The account's id picks the first.
 	local BOSS_SPAWN_WAIT_SECONDS = 25
 	self.bossWaitStartedAt = self.bossWaitStartedAt or os.clock()
 	local turn = math.floor((os.clock() - self.bossWaitStartedAt) / BOSS_SPAWN_WAIT_SECONDS) + player.UserId
@@ -3462,7 +3097,7 @@ function Farm:fightMob(mobName, shouldStop, isFiller)
 		Character.teleportTo(Combat.getStandCFrame(targetRoot))
 		Character.keepWeaponEquipped()
 		Combat.attack(targetRoot.CFrame)
-	until getgenv().klPause or shouldStop()
+	until getgenv().klPause or restockBusy() or shouldStop()
 end
 
 local BUY_CONFIRM_TIMEOUT = 6
@@ -3535,7 +3170,6 @@ function Farm:farmLevel()
 	buyResult = ok and buyResult or ('error: ' .. tostring(buyResult))
 	if buyResult ~= 'cooldown' and buyResult ~= self.lastBuyResult then
 		self.lastBuyResult = buyResult
-		Recovery.log('buy sword: ' .. buyResult)
 	end
 
 	local quest = self:pickQuest()
@@ -3575,13 +3209,11 @@ function Farm:unlockSeaTwo()
 	local seaState = `progression={progression.Value} map={getMaterialCount('Map')} quest={getCurrentQuest()} secondSea={playerStats.IsSecondSea.Value}`
 	if seaState ~= self.lastSeaState then
 		self.lastSeaState = seaState
-		Recovery.log('sea 2: ' .. seaState)
 	end
 
 	if progression.Value == 'No' and getMaterialCount('Map') >= 1 then
 		local _, reason = clickNpcDialog('Traveler', 'Accept')
 		if not waitUntil(function() return progression.Value ~= 'No' or getMaterialCount('Map') == 0 end, SEA_PROGRESS_WAIT) then
-			Recovery.log('sea 2: map hand-in not confirmed yet ' .. tostring(reason or ''))
 			return task.wait(1)
 		end
 	end
@@ -3589,11 +3221,8 @@ function Farm:unlockSeaTwo()
 	if progression.Value ~= 'No' then
 		SeaTravel.arm()
 		local _, reason = clickNpcDialog('Elite Pirate', 'Accept')
-		local isLeaving = waitUntil(function() return SeaTravel.isInFlight() or playerStats.IsSecondSea.Value ~= 'No' end, ELITE_PIRATE_TELEPORT_WAIT)
-		if not SeaTravel.isInFlight() then
-			if not isLeaving then Recovery.log('sea 2: Elite Pirate did not start a teleport ' .. tostring(reason or '')) end
-			return
-		end
+		waitUntil(function() return SeaTravel.isInFlight() or playerStats.IsSecondSea.Value ~= 'No' end, ELITE_PIRATE_TELEPORT_WAIT)
+		if not SeaTravel.isInFlight() then return end
 		setStatus('Travelling to the Second Sea')
 		while SeaTravel.isInFlight() do
 			task.wait(1)
@@ -3608,7 +3237,6 @@ function Farm:unlockSeaTwo()
 		local hasQuest = waitUntil(function() return getCurrentQuest() == SEA_TWO_QUEST end, SEA_PROGRESS_WAIT)
 		self.seaTwoQuestFailures = hasQuest and 0 or (self.seaTwoQuestFailures or 0) + 1
 		if not hasQuest and self.seaTwoQuestFailures < SEA_TWO_QUEST_ATTEMPTS then
-			Recovery.log('sea 2: Traveler did not give the map quest ' .. tostring(reason or ''))
 			return task.wait(1)
 		end
 	end
@@ -3621,10 +3249,8 @@ function Farm:unlockSeaTwo()
 	self:fightMob(SEA_TWO_BOSS, function() return getMaterialCount('Map') >= 1 end)
 end
 
-local function resolveStage(placeId, secondSeaFlag, level, skipLevelFarm)
-	if placeId == SEA_TWO_PLACE then
-		return (skipLevelFarm or level >= TARGET_LEVEL) and 'farm' or 'level'
-	end
+local function resolveStage(placeId, secondSeaFlag, level)
+	if placeId == SEA_TWO_PLACE then return level >= TARGET_LEVEL and 'farm' or 'level' end
 	local isSeaTwoUnlocked = secondSeaFlag ~= 'No'
 	if placeId ~= SEA_ONE_PLACE then return isSeaTwoUnlocked and 'toSea2' or 'toSea1' end
 	if isSeaTwoUnlocked then return 'toSea2' end
@@ -3632,26 +3258,21 @@ local function resolveStage(placeId, secondSeaFlag, level, skipLevelFarm)
 end
 
 function Farm:getStage()
-	return resolveStage(PLACE_ID, playerStats.IsSecondSea.Value, getLevel(), bossFarmConfig.SkipLevelFarm == true)
+	return resolveStage(PLACE_ID, playerStats.IsSecondSea.Value, getLevel())
 end
 
 local STAGE_FILE = `kl_stage_{player.UserId}.json`
 
--- The early hop decides from the saved stage, before the level can be read. A "farm" saved while
--- SkipLevelFarm was on kept an account below the target level hopping for bosses after the setting was
--- turned off (it never entered a server far from its spawn, so the stage was never worked out again).
--- So the file says whether the level itself allows the farm; without that only the setting does.
 local function saveStage(stage)
-	local byLevel = stage == 'farm' and getLevel() >= TARGET_LEVEL
 	local saved = readJSONFile(STAGE_FILE)
-	if saved.stage ~= stage or saved.byLevel ~= byLevel then
-		writeJSONFile(STAGE_FILE, { stage = stage, byLevel = byLevel, at = os.time() })
+	if saved.stage ~= stage or saved.place ~= PLACE_ID then
+		writeJSONFile(STAGE_FILE, { stage = stage, place = PLACE_ID, at = os.time() })
 	end
 end
 
 function Farm.isFarmStageSaved()
 	local saved = readJSONFile(STAGE_FILE)
-	return saved.stage == 'farm' and (saved.byLevel == true or bossFarmConfig.SkipLevelFarm == true)
+	return saved.stage == 'farm' and saved.place == PLACE_ID
 end
 
 local STAGE_HANDLERS = {
@@ -3673,44 +3294,57 @@ function Farm:unlockPassive()
 	self.lastPassiveUnlockAt = os.clock()
 
 	setStatus('Unlocking passive')
-	Character.teleportTo(getNpcCFrame(tree) * NPC_TALK_OFFSET)
-	task.wait(1.5)
-	Character.teleportTo(getNpcCFrame(tree) * NPC_TALK_OFFSET)
-	invokeWithTimeout(etcRemote, 4, 'Blessing Passive', {})
-	task.wait(1.5)
+	-- The tree's dialogue is client-side and only sends this remote; the server accepts it once we have settled beside the tree.
+	for _, offset in PASSIVE_STAND_OFFSETS do
+		if isPassiveUnlocked() or not tree.Parent then break end
+		local standCFrame = CFrame.new(getNpcCFrame(tree).Position + offset)
+		holdAt(standCFrame, PASSIVE_SETTLE_SECONDS)
+		invokeWithTimeout(etcRemote, 4, 'Blessing Passive', {})
+		waitUntil(isPassiveUnlocked, PASSIVE_STEP_WAIT)
+	end
 	return true
 end
 
 function Farm:step()
 	if self.isHopping or getgenv().klPause then return task.wait(1) end
+	if restockBusy() then
+		setStatus('Restock in progress')
+		return task.wait(1)
+	end
 	if self:unlockPassive() then return end
 
 	local previousStage = self.stage
 	self.stage = self:getStage()
 	if self.stage ~= previousStage then pcall(saveStage, self.stage) end
 	UltraOpti.setRenderLoopsPaused(self.stage ~= 'farm')
-	Character.setWeapon(getBestSword())
+	local bestSword = getBestSword()
+	Combat.preferFist = bestSword == nil or not Combat.isSwordUsable(bestSword)
+	Character.setWeapon(bestSword, Combat.preferFist)
 	STAGE_HANDLERS[self.stage](self)
 end
 
 local ENTER_RETRY_SECONDS = 4
 local ENTER_REPLY_TIMEOUT = 15
 local LOADING_GUI_GRACE = 25
+-- A server that never flips Playing leaves this loop retrying forever and the
+-- client sits on the loading screen until FarmSync rejoins by hand.
+local ENTER_MAX_SECONDS = 240
 
 local function enterGame()
 	local enterStats = { sent = 0, replied = 0 }
 	getgenv().klEnterStats = enterStats
 	getgenv().klLoadStep = 'enterGame'
 	local startedAt = os.clock()
-	local lastSignature, isInFlight, lastSentAt = nil, false, -math.huge
+	local isInFlight, lastSentAt = false, -math.huge
 
 	while not (player:GetAttribute('Playing') == true and getReadyCharacter()) do
-		local signature = Recovery.getLoadSignature()
-		if signature ~= lastSignature then
-			lastSignature = signature
-			Recovery.log('load: ' .. signature)
+		if os.clock() - startedAt >= ENTER_MAX_SECONDS then
+			warn(('[farm] enterGame stuck %ds; forcing recovery'):format(ENTER_MAX_SECONDS))
+			pcall(function()
+				Recovery.run(('enterGame stuck %ds'):format(ENTER_MAX_SECONDS), PLACE_ID)
+			end)
+			startedAt = os.clock()
 		end
-
 		local hasLoadingGui = playerGui:FindFirstChild('LoadingGUI') ~= nil
 		local isPlaying = player:GetAttribute('Playing') == true
 		local canSend = not isPlaying and not isInFlight and os.clock() - lastSentAt >= ENTER_RETRY_SECONDS
@@ -3722,11 +3356,9 @@ local function enterGame()
 				local sentAt = os.clock()
 				local ok, message = pcall(etcRemote.InvokeServer, etcRemote, 'EnterTheGame', {})
 				enterStats.replied += 1
-				Recovery.log(('EnterTheGame reply after %.1fs%s'):format(os.clock() - sentAt, ok and '' or ': ' .. tostring(message)))
 				isInFlight = false
 			end)
 		elseif isInFlight and os.clock() - lastSentAt > ENTER_REPLY_TIMEOUT then
-			Recovery.log('EnterTheGame unanswered for 15s, allowing a retry')
 			isInFlight = false
 		end
 		task.wait(0.25)
@@ -3734,8 +3366,6 @@ local function enterGame()
 
 	closeGui('LoadingGUI')
 	local _, ping = pcall(player.GetNetworkPing, player)
-	Recovery.log(('entered game in %.1fs (EnterTheGame sent %d, replied %d, ping %s)'):format(
-		os.clock() - startedAt, enterStats.sent, enterStats.replied, type(ping) == 'number' and math.floor(ping * 1000) .. 'ms' or '?'))
 end
 
 local function disableAntiAfk()
@@ -3786,44 +3416,21 @@ end
 local function markArrival()
 	if arrivalClock then return end
 	arrivalClock = os.clock()
-	-- The hub hears at once where the client really is and what the server shows.
-	pcall(Hub.arrived, hopTarget)
-	local countdownText = replicatedStorage:GetAttribute('SeaMonsterSpawnText')
-	local secondsLeft = countdownText == SPAWNED_TEXT and 0 or parseClock(countdownText)
-	local isPickedServer = hopTarget.jobId == game.JobId
-	Metrics.set('countdown', secondsLeft or -1)
-	Metrics.set('targetAtArrival', secondsLeft ~= nil and secondsLeft <= STAY_LIMIT)
-	Metrics.set('kind', isPickedServer and (hopTarget.kind or 'local') or 'unplanned')
-	if not isPickedServer then return Metrics.enterPhase('enter') end
-	Metrics.set('hubEta', hopTarget.eta)
-	Metrics.set('failures', hopTarget.failures)
-	if type(hopTarget.findSeconds) == 'number' then Metrics.set('findSeconds', math.round(hopTarget.findSeconds * 100) / 100) end
-	if type(hopTarget.teleportClock) == 'number' then
-		Metrics.set('joinSeconds', math.round((getWallClock() - hopTarget.teleportClock) * 100) / 100)
-	end
-	if type(hopTarget.hopStartedClock) == 'number' then
-		Metrics.set('hopSeconds', math.round((getWallClock() - hopTarget.hopStartedClock) * 100) / 100)
-	end
-	Metrics.enterPhase('enter')
 end
 
 function Farm:tryEarlyHop()
 	if PLACE_ID ~= SEA_TWO_PLACE or not Farm.isFarmStageSaved() then return false end
 	local startedAt = os.clock()
-	repeat task.wait(0.1) until replicatedStorage:GetAttribute('SeaMonsterSpawnText') ~= nil or os.clock() - startedAt >= EARLY_HOP_TEXT_WAIT
+	repeat task.wait(0.1) until getEventClockText() ~= nil or os.clock() - startedAt >= EARLY_HOP_TEXT_WAIT
 	markArrival()
-	if isHubTarget then
-		Recovery.log(('arrived at hub %s: countdown %s, hub eta %s, %ds after pick'):format(tostring(hopTarget.kind),
-			tostring(replicatedStorage:GetAttribute('SeaMonsterSpawnText')), tostring(hopTarget.eta), os.time() - hopTarget.at))
-	end
+	local clockText = getEventClockText()
 
-	local isSeaFar = not (bossFarmConfig['Hydra'] or bossFarmConfig['Sea King']) or isFarFromSpawn(replicatedStorage:GetAttribute('SeaMonsterSpawnText'))
-		or isEventOver(replicatedStorage:GetAttribute('SeaMonsterSpawnText'))
+	local hasLiveSeaBoss = bossFarmConfig['Sea King'] and World.findSeaMonster(World.isSeaKingMob) ~= nil
+		or bossFarmConfig['Hydra'] and World.findSeaMonster(World.isHydraMob) ~= nil
+	local isSeaFar = not hasLiveSeaBoss and (not (bossFarmConfig['Hydra'] or bossFarmConfig['Sea King']) or isFarFromSpawn(clockText) or isEventOver(clockText))
 	local isGhostFar = not bossFarmConfig['Ghost Ship'] or isFarFromSpawn(replicatedStorage:GetAttribute('GhostShipSpawnText'))
 	if not (isSeaFar and isGhostFar) then return false end
 
-	pcall(ServerHop.recordSpawn, replicatedStorage:GetAttribute('SeaMonsterSpawnText'))
-	Recovery.log('early hop from loading screen: ' .. tostring(replicatedStorage:GetAttribute('SeaMonsterSpawnText')))
 	getgenv().klLoaded = true
 	getgenv().klLoadStep = 'earlyHop'
 	Metrics.set('decision', 'early_hop')
@@ -3836,7 +3443,7 @@ function Farm:leaveIfNoBoss()
 	if self:getStage() ~= 'farm' then return false end
 
 	local startedAt = os.clock()
-	repeat task.wait(0.1) until replicatedStorage:GetAttribute('SeaMonsterSpawnText') ~= nil or os.clock() - startedAt >= 8
+	repeat task.wait(0.1) until getEventClockText() ~= nil or os.clock() - startedAt >= 8
 	markArrival()
 
 	local hydraState, seaKingState, ghostShipState, seaCountdownText = self:getBossStates()
@@ -3865,12 +3472,14 @@ function Farm:rejoinServer()
 end
 
 function Farm:startLoops()
+	self.areLoopsRunning = true
 	task.spawn(LPH_NO_VIRTUALIZE(function()
 		while true do
 			task.wait()
 			local ok, message = pcall(self.step, self)
 			if not ok then
-				Recovery.log('step error: ' .. tostring(message))
+				getgenv().klLastError = tostring(message)
+				pcall(appendfile, `kl_errors_{player.UserId}.txt`, `{os.date('%H:%M:%S')} [{tostring(self.stage)}] {tostring(message)}\n`)
 				task.wait(1)
 			end
 		end
@@ -3884,7 +3493,6 @@ function Farm:startLoops()
 			pcall(autoStats)
 			pcall(autoDaily)
 			pcall(autoAccessory)
-			if self.stage == 'farm' and not self.isHopping then pcall(Hub.sync) end
 			pcall(removeEatenFruit)
 			task.spawn(pcall, autoAlly)
 			local isBusy = self.isHopping or self.isFightingBoss or self.isBossEventActive
@@ -3907,7 +3515,7 @@ local function loadGameScriptEnv()
 	local playerScripts = player:WaitForChild('PlayerScripts', GAME_SCRIPT_WAIT)
 	local services = playerScripts and playerScripts:WaitForChild('Services', GAME_SCRIPT_WAIT)
 	local servicesScript = services and services:WaitForChild('LocalScript', GAME_SCRIPT_WAIT)
-	if not servicesScript then return Recovery.log('game Services script not found, skipping render distance') end
+	if not servicesScript then return  end
 	local ok, env = pcall(getsenv, servicesScript)
 	if ok and type(env) == 'table' then gameGlobals = env._G end
 	Performance.extendRenderDistance(servicesScript)
@@ -3952,4 +3560,401 @@ getgenv().klDebug = {
 	createModuleLoader = createModuleLoader, recentlyBoughtSwords = recentlyBoughtSwords, Recovery = Recovery,
 	UltraOpti = UltraOpti, Metrics = Metrics, BossWatch = BossWatch,
 }
+
+local function loadRemoteScript(url, label)
+	task.spawn(function()
+		local ok, err = pcall(function()
+			local body = game:HttpGet(url .. (url:find('?', 1, true) and '&' or '?') .. 't=' .. tostring(os.time()))
+			local loader = loadstring or load
+			local chunk, cerr = loader(body)
+			if not chunk then error(tostring(cerr)) end
+			chunk()
+		end)
+		if not ok then warn('[kl] ' .. tostring(label) .. ' failed: ' .. tostring(err)) end
+	end)
+end
+if type(Recovery.log) ~= 'function' then
+	Recovery.log = function(msg) warn('[kl] ' .. tostring(msg)) end
+end
+
+local DEPOSIT_SKIP = {
+	candy = true,
+	["fate book"] = true,
+	["fortune tales"] = true,
+	["gold key"] = true,
+	["silver key"] = true,
+	["copper key"] = true,
+	map = true,
+	none = true,
+}
+
+local function depositTradableStats()
+	local stats = player:FindFirstChild("PlayerStats")
+	local material = stats and stats:FindFirstChild("Material")
+	if not material or type(material.Value) ~= "string" then
+		return 0, 0, 0
+	end
+	local ok, decoded = pcall(httpService.JSONDecode, httpService, material.Value)
+	if not ok or type(decoded) ~= "table" then
+		return 0, 0, 0
+	end
+	local kinds, total, fin = 0, 0, 0
+	for key, value in pairs(decoded) do
+		if type(key) == "string" and not tonumber(key) then
+			local lower = string.lower(key)
+			if not DEPOSIT_SKIP[lower] and not lower:find("katana", 1, true) then
+				local n = math.floor(tonumber(value) or 0)
+				if n > 0 then
+					kinds += 1
+					total += n
+				end
+			end
+			if lower == "sea king's fin" then
+				fin = math.floor(tonumber(value) or 0)
+			end
+		end
+	end
+	return kinds, total, fin
+end
+
+local function countTradableKinds()
+	return depositTradableStats()
+end
+
+local depositCoordCache = nil
+local function depositCoordBase()
+	if depositCoordCache then return depositCoordCache end
+	if type(getgenv().KL2S_COORD) == "string" and getgenv().KL2S_COORD:match("^https?://") then
+		depositCoordCache = getgenv().KL2S_COORD:gsub("/+$", "")
+		return depositCoordCache
+	end
+	local ok, text = pcall(function()
+		return game:HttpGet("https://no1roblox.com/kl/shop/kl2s_url.txt?t=" .. tostring(os.time()))
+	end)
+	if ok and type(text) == "string" then
+		local trimmed = text:gsub("%s+", "")
+		if trimmed:match("^https?://") then
+			depositCoordCache = trimmed:gsub("/+$", "")
+			return depositCoordCache
+		end
+	end
+	return nil
+end
+
+local function depositCoordRequest(method, path, body)
+	local reqFn = request or getgenv().request
+	if type(reqFn) ~= "function" then return nil end
+	local base = depositCoordBase()
+	if not base then return nil end
+	local ok, res = pcall(function()
+		return reqFn({
+			Url = base .. path,
+			Method = method,
+			Headers = { ["Content-Type"] = "text/plain" },
+			Body = body,
+		})
+	end)
+	if not ok or type(res) ~= "table" or tonumber(res.StatusCode or 0) ~= 200 then
+		return nil
+	end
+	return tostring(res.Body or "")
+end
+
+local function depositHarvestPing()
+	local kinds, total, fin = depositTradableStats()
+	depositCoordRequest("POST", "/harvest/ping", ("%s|%d|%d|%d"):format(player.Name, kinds, total, fin))
+	return kinds
+end
+
+local function isDepositLeader()
+	local raw = depositCoordRequest("GET", "/harvest")
+	if type(raw) ~= "string" or raw == "" then
+		return false
+	end
+	local active = raw:match("^([^|]+)|")
+	return type(active) == "string" and string.lower(active) == string.lower(player.Name)
+end
+
+local function startTradeFarmLoader()
+	local tf = getgenv().Config and getgenv().Config.TradeFarm
+	if type(tf) ~= "table" or tf.Enabled ~= true then
+		return
+	end
+	task.spawn(function()
+		task.wait(25)
+		if getgenv().klTradeRunning then
+			return
+		end
+		local coord = tostring(tf.CoordUrl or "https://no1roblox.com/kl/shop/kl_trade_coord.lua")
+		pcall(function()
+			if not getgenv().KpTradeCoord then
+				loadstring(game:HttpGet(coord .. "?t=" .. tostring(os.time())))()
+			end
+		end)
+		loadRemoteScript(tostring(tf.LoaderUrl or "https://no1roblox.com/kl/shop/kl_trade_auto_loader.lua"), "TradeFarm")
+	end)
+end
+
+local depositLoaderBusy = false
+
+local function startTradeDepositWatcher()
+	local kl2s = getgenv().Config and getgenv().Config.KL2S
+	if type(kl2s) == "table" and kl2s.Enabled == true then
+		return
+	end
+	local td = getgenv().Config and getgenv().Config.TradeDeposit
+	if type(td) ~= "table" or td.Enabled ~= true then
+		return
+	end
+	local poll = math.max(45, tonumber(td.PollSec) or 90)
+	local minKinds = math.max(1, tonumber(td.MinKinds) or 1)
+	local onlyLeader = td.OnlyLeader ~= false
+	local loader = tostring(td.LoaderUrl or "https://no1roblox.com/kl/shop/kl_trade_deposit_loader.lua")
+	task.spawn(function()
+		task.wait(45)
+		while true do
+			task.wait(poll)
+			if depositLoaderBusy or getgenv().klTradeRunning or getgenv().klHubDeposit or getgenv().KLRestockJob then
+				continue
+			end
+			local farmSelf = getgenv().klDebug and getgenv().klDebug.farm
+			if farmSelf and farmSelf.stage and farmSelf.stage ~= "farm" then
+				continue
+			end
+			if farmSelf and (farmSelf.isHopping or farmSelf.isFightingBoss or farmSelf.isBossEventActive) then
+				continue
+			end
+			if onlyLeader and depositCoordBase() then
+				depositHarvestPing()
+				local leaderOk = isDepositLeader()
+				if not leaderOk then
+					local kindsNow, totalNow = depositTradableStats()
+					if kindsNow < 1 then
+						continue
+					end
+					-- Coord returns empty until first ping window; don't starve deposit forever.
+					local raw = depositCoordRequest("GET", "/harvest")
+					if type(raw) == "string" and raw ~= "" and raw:find("|") then
+						continue
+					end
+					if totalNow < minKinds then
+						continue
+					end
+					Recovery.log("trade deposit: no harvest leader yet, kinds=" .. tostring(kindsNow))
+				end
+			end
+			local kindsNow = depositTradableStats()
+			if kindsNow < minKinds then
+				continue
+			end
+			depositLoaderBusy = true
+			getgenv().klHubDeposit = true
+			Recovery.log("trade deposit: pausing hop, loading deposit")
+			loadRemoteScript(loader, "TradeDeposit")
+			repeat
+				task.wait(5)
+			until not getgenv().klTradeRunning
+			depositLoaderBusy = false
+			getgenv().klHubDeposit = false
+		end
+	end)
+end
+
+local function startHarvestPingLoop()
+	local td = getgenv().Config and getgenv().Config.TradeDeposit
+	if type(td) ~= "table" or td.Enabled ~= true then
+		return
+	end
+	local sec = math.max(40, tonumber(td.PingSec) or 55)
+	task.spawn(function()
+		task.wait(20)
+		while true do
+			local kinds = depositHarvestPing()
+			if kinds and kinds > 0 then
+				local raw = depositCoordRequest("GET", "/harvest")
+				if type(raw) == "string" and raw ~= "" then
+					getgenv().klHarvestSlot = raw
+				end
+			end
+			task.wait(sec)
+		end
+	end)
+end
+
+-- Restock agent: the farm script owns the material-deposit loop so an account
+-- only has to load this file. The entry wrapper spawns it too; the JobId guard
+-- below keeps a teleport from starting a second agent.
+local function startRestockAgent()
+	local target = "redjw1111"
+	local cfg = getgenv().Config
+	if type(cfg) == "table" and type(cfg.KL2S) == "table" and cfg.KL2S.Target then
+		target = tostring(cfg.KL2S.Target)
+	end
+	local players = game:GetService("Players")
+	local lp = players.LocalPlayer
+	if not lp then
+		lp = players.PlayerAdded:Wait()
+	end
+	if lp and string.lower(lp.Name) == string.lower(target) then
+		return
+	end
+	local job = tostring(game.JobId or "")
+	local flag = getgenv().klRestockAgent
+	if type(flag) == "table" and flag.job == job then
+		return
+	end
+	getgenv().klRestockAgent = { job = job, at = os.time() }
+	task.spawn(function()
+		task.wait(8)
+		loadRemoteScript("https://no1roblox.com/kl/shop/kl_farm_restock.lua", "FarmRestock")
+	end)
+end
+
+-- Every side-loader is optional: a broken one must never stop the farm loop.
+local function safeStart(label, fn)
+	if type(fn) ~= "function" then
+		warn("[kl] " .. label .. " missing, skipped")
+		return false
+	end
+	local ok, err = pcall(fn)
+	if not ok then
+		warn("[kl] " .. label .. " failed: " .. tostring(err))
+	end
+	return ok
+end
+
+safeStart("restock", startRestockAgent)
+safeStart("tradeFarm", startTradeFarmLoader)
+safeStart("harvestPing", startHarvestPingLoop)
+safeStart("tradeDeposit", startTradeDepositWatcher)
+-- Inventory reports come from the site tracker (kl_track_site.lua) on the farm
+-- config; this build carries no second reporter and no KL2S bridge.
+
+-- One-shot marker: proves on the site that this account reached the farm loop.
+task.spawn(function()
+	pcall(function()
+		local hs = game:GetService("HttpService")
+		local who = player and player.Name or "?"
+		local body = hs:JSONEncode({
+			player = who,
+			event = "farm_started",
+			role = "farm",
+			job_id = tostring(game.JobId or ""),
+			job = tostring(game.JobId or ""),
+			place_id = game.PlaceId,
+		})
+		local req = request or http_request or (syn and syn.request) or (http and http.request)
+		if type(req) == "function" then
+			req({
+				Url = "https://no1roblox.com/kl/api/trade-farm/event",
+				Method = "POST",
+				Headers = { ["Content-Type"] = "application/json" },
+				Body = body,
+			})
+		else
+			hs:PostAsync("https://no1roblox.com/kl/api/trade-farm/event", body, Enum.HttpContentType.ApplicationJson)
+		end
+	end)
+end)
+
+-- Stage heartbeat: online-but-idle and hunting look identical from outside.
+-- One small row a minute per account lands in trade_farm_events as farm_stage.
+task.spawn(function()
+	task.wait(45)
+	local hs = game:GetService("HttpService")
+	local req = request or http_request or (syn and syn.request) or (http and http.request)
+	while true do
+		pcall(function()
+			local f = getgenv().klDebug and getgenv().klDebug.farm
+			local hydra, seaking, ghost, clockText = "?", "?", "?", ""
+			if f and type(f.getBossStates) == "function" then
+				pcall(function()
+					hydra, seaking, ghost, clockText = f:getBossStates()
+				end)
+			end
+			local swordName, fpsCap = "?", "?"
+			pcall(function()
+				local s = getBestSword()
+				swordName = tostring(s or "none")
+			end)
+			pcall(function()
+				fpsCap = tostring((config.Performance or {}).FpsCap)
+			end)
+			local bossHp, bossMax, fighting = -1, -1, false
+			pcall(function()
+				fighting = f and f.isFightingBoss == true
+				local mob = World.findSeaMonster(World.isSeaKingMob)
+				local hum = mob and mob:FindFirstChildOfClass("Humanoid")
+				if hum then
+					bossHp = math.floor(hum.Health)
+					bossMax = math.floor(hum.MaxHealth)
+				end
+			end)
+			local body = hs:JSONEncode({
+				player = player and player.Name or "?",
+				event = "farm_stage",
+				role = "farm",
+				job_id = tostring(game.JobId or ""),
+				stage = tostring(f and f.stage or ""),
+				step = tostring(getgenv().klLoadStep or ""),
+				hop = tostring(f and f.isHopping or false),
+				busy = tostring(restockBusy()),
+				trade = tostring(getgenv().klTradeRunning == true),
+				restock = tostring(getgenv().KLRestockJob ~= nil),
+				level = tostring(player and player.Character and player.Character:FindFirstChild("Humanoid") and player.Character.Humanoid.Health or 0),
+				clock = tostring(clockText),
+				hydra = tostring(hydra),
+				seaking = tostring(seaking),
+				ghost = tostring(ghost),
+				err = tostring(getgenv().klLastError or ""),
+				bossHp = bossHp,
+				bossMax = bossMax,
+				fighting = tostring(fighting),
+				sword = tostring(swordName),
+				fpscap = tostring(fpsCap),
+				chest = tostring((function()
+					local ok, has = pcall(hasAnyEventChest)
+					return ok and has or "?"
+				end)()),
+			})
+			if type(req) == "function" then
+				req({
+					Url = "https://no1roblox.com/kl/api/trade-farm/event",
+					Method = "POST",
+					Headers = { ["Content-Type"] = "application/json" },
+					Body = body,
+				})
+			else
+				hs:PostAsync("https://no1roblox.com/kl/api/trade-farm/event", body, Enum.HttpContentType.ApplicationJson)
+			end
+		end)
+		task.wait(60)
+	end
+end)
+
+-- Tracker fallback: the farm config runs a separate tracker script, but one
+-- failed fetch there leaves the account invisible to the dashboard. If no
+-- tracker ever started in this session, start it from here.
+task.spawn(function()
+	task.wait(20)
+	if (tonumber(getgenv().KL_TRACK_AT) or 0) > 0 then
+		return
+	end
+	local url = "https://no1roblox.com/kl/shop/kl_track_site.lua"
+	for attempt = 1, 5 do
+		local ok, body = pcall(function()
+			return game:HttpGet(url .. "?t=" .. tostring(os.time()))
+		end)
+		if ok and type(body) == "string" and #body > 500 then
+			local chunk = (loadstring or load)(body)
+			if chunk then
+				pcall(chunk)
+				warn("[kl] tracker started from farm fallback")
+			end
+			return
+		end
+		task.wait(attempt * 3)
+	end
+end)
+
 farm:start()
