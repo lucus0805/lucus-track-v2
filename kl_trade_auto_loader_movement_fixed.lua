@@ -1086,52 +1086,55 @@ local function putMaterial(name, count, kind)
 	return 0, "put fail"
 end
 
+
 local function fillBatch(batch)
-	clearMyOffer()
 	local myOffer = tradesFolder:WaitForChild(player.Name, 8)
 	if not myOffer then
 		return false, "no offer folder"
 	end
-	local placed = 0
+
 	for _, row in ipairs(batch) do
-		local amt, err = putMaterial(row.name, row.count, row.type)
-		if amt > 0 then
-			placed += 1
-		elseif err ~= "skip" and err ~= "untradable" then
-			log("put fail " .. row.name .. " " .. tostring(err))
+		local excluded = (row.type ~= "Fruit" and skipMaterial(row.name))
+			or failedNames[row.name] == true
+			or failedNames[string.lower(row.name)] == true
+
+		if not excluded then
+			local offered = myOffer:FindFirstChild(row.name)
+			local alreadyPlaced = offered
+				and (tonumber(offered.Value) or 0) > 0
+
+			if not alreadyPlaced then
+				local amt, err = putMaterial(row.name, row.count, row.type)
+				if amt <= 0 and err ~= "skip" and err ~= "untradable" then
+					log("put fail " .. row.name .. " " .. tostring(err))
+				end
+			end
 		end
 	end
-	if placed <= 0 then
-		return false, "nothing placed"
-	end
+
+	local expected = 0
+
 	for _, row in ipairs(batch) do
-		local offered = myOffer:FindFirstChild(row.name)
-		if not offered or tonumber(offered.Value) <= 0 then
-			return false, "verify " .. row.name
+		local excluded = (row.type ~= "Fruit" and skipMaterial(row.name))
+			or failedNames[row.name] == true
+			or failedNames[string.lower(row.name)] == true
+
+		if not excluded then
+			expected += 1
+			local offered = myOffer:FindFirstChild(row.name)
+			if not offered or (tonumber(offered.Value) or 0) <= 0 then
+				return false, "verify " .. row.name
+			end
 		end
 	end
+
+	if expected == 0 then
+		return false, "nothing tradable placed"
+	end
+
 	return true, nil
 end
 
-local function ensureTradeWith(target)
-	local partner = getTradePartner()
-	if partner ~= "" and partner:lower() ~= target:lower() then
-		pcall(tradeFunction.InvokeServer, tradeFunction, "Decline")
-		return false
-	end
-	if partner:lower() == target:lower() then
-		return true
-	end
-	pcall(tradeRequester.InvokeServer, tradeRequester, "Invite", { TargetName = target })
-	local deadline = os.clock() + (tonumber(config.InviteInterval) or 6)
-	while os.clock() < deadline and getgenv().klTradeRunning do
-		if getTradePartner():lower() == target:lower() then
-			return true
-		end
-		task.wait(LOOP_TICK)
-	end
-	return getTradePartner():lower() == target:lower()
-end
 
 local function runOneTrade(target, batch)
 	if not acquireFarmLock(90) then
@@ -1143,9 +1146,15 @@ local function runOneTrade(target, batch)
 			return false, "no session"
 		end
 
+		
 		local successBefore, cancelBefore = tradeState.success, tradeState.cancel
+
+		clearMyOffer()
+
 		local startedAt, lastReadyAt = os.clock(), -math.huge
 		local filled, fillErr = fillBatch(batch)
+		local nextFillRetryAt = os.clock() + 1
+
 		while
 			getgenv().klTradeRunning
 			and tradeState.success == successBefore
@@ -1153,15 +1162,19 @@ local function runOneTrade(target, batch)
 			and getTradePartner():lower() == target:lower()
 			and os.clock() - startedAt < TRADE_TIMEOUT
 		do
-			if not filled then
+			if not filled and os.clock() >= nextFillRetryAt then
 				filled, fillErr = fillBatch(batch)
+				nextFillRetryAt = os.clock() + 1
 			end
+
 			if filled and not tradeState.ready.mine and os.clock() - lastReadyAt >= READY_RETRY_SECONDS then
 				lastReadyAt = os.clock()
 				pcall(pressReady)
 			end
+
 			task.wait(LOOP_TICK)
 		end
+
 
 		if tradeState.success > successBefore then
 			lastTradeSuccessAt = os.clock()
