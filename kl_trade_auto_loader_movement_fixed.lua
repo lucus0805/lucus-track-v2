@@ -15,7 +15,7 @@ local function getReceiverName()
     if type(cfg) == "table" and type(cfg.Receiver) == "string" and cfg.Receiver ~= "" then
         return cfg.Receiver
     end
-    return "djore_123"
+    return "kamishi029"
 end
 
 local isReceiver = player and player.Name:lower() == getReceiverName():lower()
@@ -63,7 +63,7 @@ if type(getgenv().TradeConfig) ~= "table" then
 end
 
 local defaults = {
-	Receiver = "djore_123",
+	Receiver = "kamishi029",
 	Items = {},
 	TradeAll = true,
 	MaxSlots = 8,
@@ -627,7 +627,7 @@ local function apiPost(path, bodyTbl)
 end
 
 local function receiverName()
-	return tostring(config.Receiver or "djore_123")
+	return tostring(config.Receiver or "kamishi029")
 end
 
 local function jobId()
