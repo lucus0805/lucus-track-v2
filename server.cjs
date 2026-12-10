@@ -217,14 +217,13 @@ function dashboardSummary(accountList, now) {
     for (const [name, amount] of Object.entries(allInventory(account))) {
       for (const i of matching(name)) totals[i] += num(amount);
     }
-    if (String(account.player || "").toLowerCase() === receiver) continue;
     for (const entry of account.history || []) {
       if (entry.deltaVersion !== 2) continue;
       const t = Number(entry.time) || 0;
       if (t < start) continue;
       const index = Math.min(35, Math.floor((t - start) / size));
       for (const [name, amount] of Object.entries({ ...(entry.materials || {}), ...(entry.fruits || {}) })) {
-        const value = Math.max(0, Number(amount) || 0);
+        const value = Number(amount) || 0;
         if (!value) continue;
         for (const i of matching(name)) {
           if (t >= since) gains[i] += value;
