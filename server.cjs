@@ -2337,44 +2337,44 @@ window.addEventListener("resize", () => {
     }
   });
 });
-// 사이드바 화면 전환
-function showPage(page) {
-  const pages = {
-    "page-summary": page === "dashboard",
-    "page-farming": page === "dashboard" || page === "farming",
-    "page-accounts": page === "accounts",
-    "page-trades": page === "trades"
-  };
 
-  Object.entries(pages).forEach(([id, visible]) => {
-    document.getElementById(id).style.display =
-      visible ? "" : "none";
-  });
 
-  document.querySelectorAll(".sidebar-menu button").forEach(button => {
-    button.classList.toggle(
-      "active",
-      button.dataset.page === page
-    );
-  });
-
-  document.getElementById("search").style.display =
-    page === "accounts" ? "" : "none";
-
-  window.scrollTo(0, 0);
-
-  requestAnimationFrame(() => {
-    window.dispatchEvent(new Event("resize"));
-  });
-}
+// 10초마다 대시// 사이드바 빠른 이동
+const pageTargets = {
+  dashboard: "page-summary",
+  farming: "page-farming",
+  accounts: "page-accounts",
+  trades: "page-trades"
+};
 
 document.querySelectorAll(".sidebar-menu button").forEach(button => {
   button.addEventListener("click", () => {
-    showPage(button.dataset.page);
+    document.querySelectorAll(".sidebar-menu button").forEach(btn => {
+      btn.classList.remove("active");
+    });
+
+    button.classList.add("active");
+
+    if (button.dataset.page === "dashboard") {
+      window.scrollTo({
+        top: 0,
+        behavior: "smooth"
+      });
+      return;
+    }
+
+    const target = document.getElementById(
+      pageTargets[button.dataset.page]
+    );
+
+    if (target) {
+      target.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    }
   });
 });
-
-showPage("dashboard");
 // 최초 데이터 불러오기
 update();
 
