@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(require.resolve('../server.cjs'), 'utf8');
-const snippet = source.slice(source.indexOf('const TRACKED ='), source.indexOf('// 계정의 온라인 상태'));
+const snippet = 'const HISTORY_MS = 6 * 3600000;\n' + source.slice(source.indexOf('const TRACKED ='), source.indexOf('// 계정의 온라인 상태'));
 const context = vm.createContext({ console });
 vm.runInContext(snippet + '\nthis.summary = dashboardSummary;', context);
 const now = 1700000000000;
@@ -27,7 +27,8 @@ for (const [name, history] of [
     assert.equal(result.FINS.hourlyStatus, 'unverified');
     assert.equal(result.FINS.windowStart, now-3600000);
     assert.equal(result.FINS.windowEnd, now);
-    assert.equal('chart' in result.FINS, false);
+    assert.equal(result.FINS.chart.length, 37);
+    assert.equal(result.FINS.netHourly, history.filter(e => e.time >= now-3600000 && e.time <= now).reduce((n,e)=>n+e.materials[item],0));
   });
 }
 test('all four item totals retained and statuses consistent', () => {
@@ -40,9 +41,9 @@ test('all four item totals retained and statuses consistent', () => {
     assert.equal(result[key].hourly,null);
   }
 });
-test('embedded dashboard script parses; chart removed', () => {
+test('embedded dashboard script parses; chart restored with clear label', () => {
   const script = source.slice(source.lastIndexOf('<script>') + 8, source.lastIndexOf('</script>'));
   new vm.Script(script);
-  assert.equal(script.includes('drawChart'),false);
-  assert.equal(source.includes('최근 6시간 누적 획득량'),false);
+  assert.equal(script.includes('drawChart'),true);
+  assert.equal(source.includes('최근 6시간 누적 순재고 변동'),true);
 });
