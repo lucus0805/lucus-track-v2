@@ -995,11 +995,23 @@ input {
 }
 
 .stat {
+  position: relative;
   background: linear-gradient(145deg, #171f2c, #111722);
   border: 1px solid #263449;
   border-radius: 10px;
   padding: 16px;
+  padding-right: 80px;
   border-left: 3px solid var(--c);
+}
+
+.stat-icon {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  border-radius: 6px;
 }
 
 .stat small {
@@ -1362,24 +1374,28 @@ button:hover {
     <small>FINS</small>
     <strong id="FINS">0</strong>
     <span>Sea King's Fin</span>
+    <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/바다왕의 지느러미 아이콘.png">
   </div>
 
   <div class="stat" style="--c:#a78bfa">
     <small>TAILS</small>
     <strong id="TAILS">0</strong>
     <span>Hydra's Tail</span>
+    <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/히드라의 꼬리 아이콘.png">
   </div>
 
   <div class="stat" style="--c:#30d99a">
     <small>WRAITHS</small>
     <strong id="WRAITHS">0</strong>
     <span>Sea's Wraith</span>
+    <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/바다의 망령 게임 아이콘.png">
   </div>
 
   <div class="stat" style="--c:#ff9066">
     <small>EREBUS</small>
     <strong id="EREBUS">0</strong>
     <span>Erebus Fruit</span>
+    <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/에레보스 보랏빛 아이콘.png">
   </div>
 </section>
 
