@@ -1351,10 +1351,108 @@ button:hover {
     grid-template-columns: 1fr;
   }
 }
+/* Lucus Sidebar */
+.sidebar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 210px;
+  background: #0d121c;
+  border-right: 1px solid #263449;
+  padding: 22px 14px;
+  z-index: 100;
+  overflow-y: auto;
+}
+
+.sidebar-brand {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffffff;
+  padding: 8px 12px;
+  letter-spacing: 2px;
+}
+
+.sidebar-subtitle {
+  font-size: 10px;
+  color: #75849b;
+  padding: 0 12px 25px;
+  letter-spacing: 3px;
+}
+
+.sidebar-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sidebar-menu button {
+  width: 100%;
+  padding: 13px 14px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #91a0b5;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.sidebar-menu button:hover {
+  background: #192536;
+  color: #ffffff;
+}
+
+.sidebar-menu button.active {
+  background: #1c304b;
+  border-color: #304b70;
+  color: #79b5ff;
+}
+
+body {
+  padding-left: 210px;
+}
+
+@media (max-width: 700px) {
+  .sidebar {
+    position: relative;
+    width: 100%;
+  }
+
+  body {
+    padding-left: 0;
+  }
+}
 </style>
 </head>
 
 <body>
+
+<aside class="sidebar">
+  <div class="sidebar-brand">LUCUS</div>
+  <div class="sidebar-subtitle">FARM TRACKER</div>
+
+  <nav class="sidebar-menu">
+    <button class="active" data-page="dashboard">
+      ▦　대시보드
+    </button>
+
+    <button data-page="farming">
+      📊　채굴량
+    </button>
+
+    <button data-page="accounts">
+      👤　계정
+    </button>
+
+    <button data-page="trades">
+      ⇄　거래 내역
+    </button>
+  </nav>
+</aside>
+
 <main>
 
 <header>
@@ -1371,7 +1469,7 @@ button:hover {
   <input id="search" placeholder="계정 / 아이템 검색">
 </header>
 
-<section class="summary">
+<section class="summary" id="page-summary">
   <div class="stat" style="--c:#55aaff">
     <small>FINS</small>
     <strong id="FINS">0</strong>
@@ -1401,7 +1499,7 @@ button:hover {
   </div>
 </section>
 
-<section class="panel">
+<section class="panel" id="page-farming">
   <h2>시간당 채굴량</h2>
   <div class="desc">
     최근 6시간 누적 획득량 · 회수 계정 제외 · 최근 1시간 획득량 표시
@@ -1409,7 +1507,7 @@ button:hover {
   <div class="charts" id="charts"></div>
 </section>
 
-<section class="panel">
+<section class="panel" id="page-trades">
   <h2>최근 거래</h2>
   <div class="desc">
     성공한 거래 · 최신 30건
@@ -1419,7 +1517,7 @@ button:hover {
   </div>
 </section>
 
-<section class="panel">
+<section class="panel" id="page-accounts">
   <div class="toolbar">
     <div>
       <h2>계정</h2>
@@ -2239,7 +2337,44 @@ window.addEventListener("resize", () => {
     }
   });
 });
+// 사이드바 화면 전환
+function showPage(page) {
+  const pages = {
+    "page-summary": page === "dashboard",
+    "page-farming": page === "dashboard" || page === "farming",
+    "page-accounts": page === "accounts",
+    "page-trades": page === "trades"
+  };
 
+  Object.entries(pages).forEach(([id, visible]) => {
+    document.getElementById(id).style.display =
+      visible ? "" : "none";
+  });
+
+  document.querySelectorAll(".sidebar-menu button").forEach(button => {
+    button.classList.toggle(
+      "active",
+      button.dataset.page === page
+    );
+  });
+
+  document.getElementById("search").style.display =
+    page === "accounts" ? "" : "none";
+
+  window.scrollTo(0, 0);
+
+  requestAnimationFrame(() => {
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+document.querySelectorAll(".sidebar-menu button").forEach(button => {
+  button.addEventListener("click", () => {
+    showPage(button.dataset.page);
+  });
+});
+
+showPage("dashboard");
 // 최초 데이터 불러오기
 update();
 
