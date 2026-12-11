@@ -1456,12 +1456,12 @@ body {
 }
 header {border-color:#30374c;}
 .panel {background:linear-gradient(145deg,#171b29,#11131e);border-color:#30364a;border-radius:16px;box-shadow:0 10px 28px #0003;}
-.stat {background:linear-gradient(135deg,#202638,#141722);border-color:#30364a;border-left-color:var(--c);border-radius:15px;box-shadow:0 6px 22px #0003;}
+.stat {background:radial-gradient(ellipse at 100% 0%,color-mix(in srgb,var(--c) 23%,transparent),transparent 68%),linear-gradient(135deg,#202638,#111420);border-color:#30364a;border-left-color:var(--c);border-radius:15px;box-shadow:0 6px 22px #0003;}
 .stat strong {font-variant-numeric:tabular-nums;}
 .stat span,.desc {color:#a1acc2;}
 .chart {background:linear-gradient(145deg,#141927,#0d101a);border-color:#30374c;border-radius:14px;padding:16px;}
 .chart-head {font-size:12px;color:#b0bad1;}
-.chart-head b {font-size:21px;font-variant-numeric:tabular-nums;}
+.chart-head b {font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;}
 .chart canvas {width:100%;height:180px;display:block;margin-top:10px;}
 .chart-note {font-size:11px;color:#a1acc2;}
 .sidebar {background:linear-gradient(180deg,#161a29,#0e1019);border-color:#30364a;}
@@ -1503,7 +1503,7 @@ input {background:#101421;border-color:#30374c;}
       <path d="M3 3v18h18"/>
       <path d="m7 14 4-4 4 4 6-7"/>
     </svg>
-    <span>재고 변동</span>
+    <span>채굴량</span>
   </button>
 
   <button data-page="accounts">
@@ -1575,7 +1575,7 @@ input {background:#101421;border-color:#30374c;}
 </section>
 
 <section class="panel" id="page-farming">
-  <h2>재고 변동 추이</h2>
+  <h2>시간당 채굴량</h2>
   <div class="desc">
     최근 6시간 누적 순재고 변동 · 최근 60분 순증감 · 실제 획득량은 미확인
   </div>
