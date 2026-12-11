@@ -194,49 +194,18 @@ function trackedAmount(accountList, type) {
   return total;
 }
 
-// Aggregate all four materials in a single history pass.
+// Inventory snapshots and signed deltas do not identify acquisition events.
 function dashboardSummary(accountList, now) {
-  const types = Object.keys(TRACKED);
-  const aliases = types.map(type => TRACKED[type].map(normalize));
-  const matches = new Map();
-  function matching(name) {
-    if (!matches.has(name)) {
-      const n = normalize(name);
-      matches.set(name, aliases.map((list, i) => list.some(a => n.includes(a) || a.includes(n)) ? i : -1).filter(i => i >= 0));
+  return Object.fromEntries(Object.keys(TRACKED).map(type => [
+    type,
+    {
+      total: trackedAmount(accountList, type),
+      hourly: null,
+      hourlyStatus: "unverified",
+      windowStart: now - 3600000,
+      windowEnd: now
     }
-    return matches.get(name);
-  }
-  const start = now - HISTORY_MS;
-  const since = now - 3600000;
-  const size = HISTORY_MS / 36;
-  const totals = types.map(() => 0);
-  const gains = types.map(() => 0);
-  const buckets = types.map(() => Array(36).fill(0));
-  const receiver = TRADE_DEFAULTS.receiver.toLowerCase();
-  for (const account of accountList) {
-    for (const [name, amount] of Object.entries(allInventory(account))) {
-      for (const i of matching(name)) totals[i] += num(amount);
-    }
-    for (const entry of account.history || []) {
-      if (entry.deltaVersion !== 2) continue;
-      const t = Number(entry.time) || 0;
-      if (t < start) continue;
-      const index = Math.min(35, Math.floor((t - start) / size));
-      for (const [name, amount] of Object.entries({ ...(entry.materials || {}), ...(entry.fruits || {}) })) {
-        const value = Number(amount) || 0;
-        if (!value) continue;
-        for (const i of matching(name)) {
-          if (t >= since) gains[i] += value;
-          if (t <= now) buckets[i][index] += value;
-        }
-      }
-    }
-  }
-  const labels = Array.from({length: 36}, (_, i) => new Date(start + (i + 1) * size).toLocaleTimeString("ko-KR", {hour: "2-digit", minute: "2-digit"}));
-  return Object.fromEntries(types.map((type, i) => {
-    let running = 0;
-    return [type, {total: totals[i], hourly: Math.max(0, Math.round(gains[i])), chart: buckets[i].map((amount, j) => ({label: labels[j], value: Math.max(0, Math.round(running += amount))}))}];
-  }));
+  ]));
 }
 
 // 계정의 온라인 상태 및 오프라인 경과 시간 계산
@@ -1059,7 +1028,6 @@ input {
 }
 
 .chart {
-  height: 192px;
   min-width: 0;
   background: #111113;
   border: 1px solid #333338;
@@ -1083,11 +1051,7 @@ input {
   letter-spacing: 0;
 }
 
-canvas {
-  width: 100%;
-  height: 150px;
-  display: block;
-}
+
 
 .trade-list {
   max-height: 320px;
@@ -1495,7 +1459,7 @@ body {
       <path d="M3 3v18h18"/>
       <path d="m7 14 4-4 4 4 6-7"/>
     </svg>
-    <span>채굴량</span>
+    <span>획득량</span>
   </button>
 
   <button data-page="accounts">
@@ -1567,9 +1531,9 @@ body {
 </section>
 
 <section class="panel" id="page-farming">
-  <h2>시간당 채굴량</h2>
+  <h2>최근 60분 획득량</h2>
   <div class="desc">
-    최근 6시간 누적 획득량 · 회수 계정 제외 · 최근 1시간 획득량 표시
+    재고 변동만으로 실제 획득량을 확인할 수 없어 미확인으로 표시합니다.
   </div>
   <div class="charts" id="charts"></div>
 </section>
@@ -1614,19 +1578,11 @@ body {
 <script>
 const types = ["FINS", "TAILS", "WRAITHS", "EREBUS"];
 
-const chartColors = {
-  FINS: "#2563eb",
-  TAILS: "#ef4444",
-  WRAITHS: "#30d99a",
-  EREBUS: "#db2777"
-};
-
 let latest = [];
 let selected = new Set();
 let expanded = new Set();
 let activeStatus = "all";
 let activeDevice = "all";
-let lastDashboard = null;
 
 const safe = value => String(value ?? "").replace(/[&<>"']/g, c => ({
   "&": "&amp;",
@@ -1661,154 +1617,6 @@ function formatOfflineDuration(lastSeen) {
   }
 
   return seconds + "초째 오프라인";
-}
-
-function drawChart(canvas, points, color) {
-  const rect = canvas.getBoundingClientRect();
-  const dpr = Math.max(1, window.devicePixelRatio || 1);
-
-  const w = Math.max(300, Math.floor(rect.width * dpr));
-  const h = Math.max(170, Math.floor(rect.height * dpr));
-
-  canvas.width = w;
-  canvas.height = h;
-
-  const ctx = canvas.getContext("2d");
-
-  ctx.clearRect(0, 0, w, h);
-
-  const left = 34 * dpr;
-  const right = 10 * dpr;
-  const top = 12 * dpr;
-  const bottom = 26 * dpr;
-
-  const plotW = w - left - right;
-  const plotH = h - top - bottom;
-
-  const max = Math.max(
-    1,
-    ...points.map(p => Number(p.value) || 0)
-  );
-
-  const niceMax =
-    Math.ceil(max / (max <= 5 ? 1 : max <= 20 ? 5 : 10)) *
-    (max <= 5 ? 1 : max <= 20 ? 5 : 10);
-
-  ctx.font = (9 * dpr) + "px Arial";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "middle";
-  ctx.fillStyle = "#718199";
-
-  for (let i = 0; i <= 3; i++) {
-    const y = top + plotH * i / 3;
-
-    ctx.strokeStyle = "#202b3b";
-    ctx.lineWidth = 1 * dpr;
-
-    ctx.beginPath();
-    ctx.moveTo(left, y);
-    ctx.lineTo(w - right, y);
-    ctx.stroke();
-
-    ctx.fillText(
-      String(Math.round(niceMax * (3 - i) / 3 * 10) / 10),
-      left - 7 * dpr,
-      y
-    );
-  }
-
-  if (!points.length) return;
-
-  const coords = points.map((p, i) => ({
-    x: left + (
-      points.length === 1
-        ? plotW
-        : plotW * i / (points.length - 1)
-    ),
-    y: top + plotH - (
-      (Number(p.value) || 0) / niceMax
-    ) * plotH
-  }));
-
-  const gradient = ctx.createLinearGradient(
-    0,
-    top,
-    0,
-    top + plotH
-  );
-
-  gradient.addColorStop(0, color + "55");
-  gradient.addColorStop(1, color + "00");
-
-  ctx.beginPath();
-
-  coords.forEach((p, i) => {
-    if (i) ctx.lineTo(p.x, p.y);
-    else ctx.moveTo(p.x, p.y);
-  });
-
-  ctx.lineTo(
-    coords[coords.length - 1].x,
-    top + plotH
-  );
-
-  ctx.lineTo(coords[0].x, top + plotH);
-  ctx.closePath();
-
-  ctx.fillStyle = gradient;
-  ctx.fill();
-
-  ctx.beginPath();
-
-  coords.forEach((p, i) => {
-    if (i) ctx.lineTo(p.x, p.y);
-    else ctx.moveTo(p.x, p.y);
-  });
-
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2 * dpr;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  ctx.stroke();
-
-  const last = coords[coords.length - 1];
-
-  ctx.beginPath();
-  ctx.arc(last.x, last.y, 4 * dpr, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(last.x, last.y, 7 * dpr, 0, Math.PI * 2);
-  ctx.strokeStyle = color + "66";
-  ctx.lineWidth = 2 * dpr;
-  ctx.stroke();
-
-  ctx.textAlign = "left";
-  ctx.textBaseline = "alphabetic";
-  ctx.fillStyle = "#718199";
-
-  const firstLabel = points[0].label || "";
-  const midLabel =
-    points[Math.floor(points.length / 2)].label || "";
-  const lastLabel =
-    points[points.length - 1].label || "";
-
-  ctx.fillText(firstLabel, left, h - 5 * dpr);
-
-  ctx.textAlign = "center";
-  ctx.fillText(
-    midLabel,
-    left + plotW / 2,
-    h - 5 * dpr
-  );
-
-  ctx.textAlign = "right";
-  ctx.fillText(
-    lastLabel,
-    left + plotW,
-    h - 5 * dpr
-  );
 }
 
 function inventoryHtml(obj) {
@@ -2178,7 +1986,6 @@ async function update() {
 
     const data = await response.json();
 
-    lastDashboard = data;
 
     document.getElementById("connection").textContent =
       "연결됨";
@@ -2200,35 +2007,22 @@ async function update() {
       document.getElementById(type).textContent =
         info.total.toLocaleString();
 
-      const canvasId = "chart-" + type;
-
-      let canvas = document.getElementById(canvasId);
-
-      if (!canvas) {
+      const rateId = "rate-" + type;
+      let rate = document.getElementById(rateId);
+      if (!rate) {
         const card = document.createElement("div");
-
         card.className = "chart";
-
         card.innerHTML =
           '<div class="chart-head">' +
             '<span>' + type + '</span>' +
-            '<b id="rate-' + type + '">0/h</b>' +
-          '</div>' +
-          '<canvas id="' + canvasId + '"></canvas>';
-
+            '<b id="' + rateId + '">미확인</b>' +
+          '</div>';
         document.getElementById("charts").appendChild(card);
-
-        canvas = document.getElementById(canvasId);
+        rate = document.getElementById(rateId);
       }
-
-      document.getElementById("rate-" + type).textContent =
-        info.hourly.toLocaleString() + "/h";
-
-      drawChart(
-        canvas,
-        info.chart,
-        chartColors[type]
-      );
+      rate.textContent = info.hourlyStatus === "verified" && Number.isFinite(info.hourly)
+        ? info.hourly.toLocaleString() + "/h"
+        : "미확인";
     });
 
     latest = data.accounts;
@@ -2386,25 +2180,6 @@ document.getElementById("deleteSelected").addEventListener(
     }
   }
 );
-
-window.addEventListener("resize", () => {
-  if (!lastDashboard) return;
-
-  types.forEach(type => {
-    const canvas = document.getElementById(
-      "chart-" + type
-    );
-
-    if (canvas) {
-      drawChart(
-        canvas,
-        lastDashboard.summary[type].chart,
-        chartColors[type]
-      );
-    }
-  });
-});
-
 
 // 10초마다 대시// 사이드바 빠른 이동
 const pageTargets = {
