@@ -927,8 +927,8 @@ html {
 
 body {
   margin: 0;
-  background: #0b0e14;
-  color: #dce4f2;
+  background: #09090b;
+  color: #e4e4e7;
   font-family: "Malgun Gothic", "Apple SD Gothic Neo",
     "Noto Sans KR", Arial, sans-serif;
   font-size: 14px;
@@ -936,7 +936,6 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
-
 main {
   width: 100%;
   max-width: 1500px;
@@ -949,7 +948,7 @@ header {
   justify-content: space-between;
   align-items: center;
   gap: 18px;
-  border-bottom: 1px solid #202a39;
+  border-bottom: 1px solid #333338;
   padding-bottom: 17px;
 }
 
@@ -969,8 +968,8 @@ h1 {
 }
 
 input {
-  background: #111722;
-  border: 1px solid #263449;
+  background: #111113;
+  border: 1px solid #333338;
   color: #fff;
   padding: 10px 12px;
   border-radius: 7px;
@@ -996,8 +995,8 @@ input {
 
 .stat {
   position: relative;
-  background: linear-gradient(145deg, #171f2c, #111722);
-  border: 1px solid #263449;
+  background: linear-gradient(145deg, #242428, #1c1c20);
+  border: 1px solid #333338;
   border-radius: 10px;
   padding: 16px;
   padding-right: 80px;
@@ -1035,8 +1034,8 @@ input {
 }
 
 .panel {
-  background: #111722;
-  border: 1px solid #263449;
+  background: #1c1c20;
+  border: 1px solid #333338;
   border-radius: 11px;
   padding: 18px;
   margin-bottom: 16px;
@@ -1062,8 +1061,8 @@ input {
 .chart {
   height: 192px;
   min-width: 0;
-  background: #0e141e;
-  border: 1px solid #263449;
+  background: #111113;
+  border: 1px solid #333338;
   border-radius: 12px;
   padding: 12px 14px 8px;
 }
@@ -1101,8 +1100,8 @@ canvas {
   grid-template-columns: 100px 1fr 140px;
   gap: 12px;
   align-items: center;
-  background: #0d131d;
-  border: 1px solid #202c3c;
+  background: #111113;
+  border: 1px solid #333338;
   border-radius: 7px;
   padding: 14px;
   margin-bottom: 6px;
@@ -1141,9 +1140,9 @@ canvas {
 }
 
 button {
-  background: #151e2b;
-  border: 1px solid #33465f;
-  color: #dce4f2;
+  background: #27272a;
+  border: 1px solid #3f3f46;
+  color: #e4e4e7;
   padding: 9px 12px;
   border-radius: 6px;
   cursor: pointer;
@@ -1152,9 +1151,8 @@ button {
 }
 
 button:hover {
-  background: #223149;
+  background: #3f3f46;
 }
-
 .account-tabs, .status-tabs {
   display: flex;
   gap: 7px;
@@ -1165,25 +1163,25 @@ button:hover {
 .tab-button {
   padding: 7px 12px;
   border-radius: 18px;
-  background: #0d131d;
-  border: 1px solid #2a3b50;
-  color: #9eacc0;
+  background: #111113;
+  border: 1px solid #333338;
+  color: #a1a1aa;
 }
 
 .tab-button.active {
-  color: #e4edf9;
-  background: #1b2a3d;
-  border-color: #426486;
+  color: #ffffff;
+  background: #3f3f46;
+  border-color: #52525b;
 }
 
 .tab-button b {
-  color: #dce7f5;
+  color: #e4e4e7;
   margin-left: 4px;
 }
 
 .account-list {
   margin-top: 12px;
-  border-top: 1px solid #263449;
+  border-top: 1px solid #333338;
 }
 
 .account {
@@ -1193,9 +1191,8 @@ button:hover {
   align-items: center;
   min-height: 63px;
   padding: 10px 5px;
-  border-bottom: 1px solid #263449;
+  border-bottom: 1px solid #333338;
 }
-
 .account-name {
   min-width: 0;
 }
@@ -1269,7 +1266,7 @@ button:hover {
 .account-details {
   grid-column: 1 / -1;
   margin-top: 6px;
-  border-top: 1px solid #263449;
+  border-top: 1px solid #333338;
   padding: 12px 4px 4px;
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1290,7 +1287,7 @@ button:hover {
 .inv-row {
   display: flex;
   justify-content: space-between;
-  border-bottom: 1px solid #202c3c;
+  border-bottom: 1px solid #333338;
   padding: 7px 3px;
   font-size: 12px;
 }
@@ -1358,8 +1355,8 @@ button:hover {
   left: 0;
   bottom: 0;
   width: 210px;
-  background: #0d121c;
-  border-right: 1px solid #263449;
+  background: #111113;
+  border-right: 1px solid #333338;
   padding: 22px 14px;
   z-index: 100;
   overflow-y: auto;
@@ -1441,7 +1438,7 @@ button:hover {
 }
 
 .sidebar-menu button:hover {
-  background: #192536;
+  background: #27272a;
   color: #ffffff;
 }
 
@@ -1527,7 +1524,7 @@ body {
 
 <header>
   <div>
-    <h1>KL Farm Tracker V2</h1>
+    <h1><span style="font-size:32px; font-weight:800;">Lucus</span> Farm Tracker</h1>
     <div class="status">
       <span class="dot">●</span>
       <span id="connection">연결 중</span>
@@ -1540,14 +1537,14 @@ body {
 </header>
 
 <section class="summary" id="page-summary">
-  <div class="stat" style="--c:#55aaff">
+  <div class="stat" style="--c:#2563eb">
     <small>FINS</small>
     <strong id="FINS">0</strong>
     <span>Sea King's Fin</span>
     <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/바다왕의 지느러미 아이콘.png">
   </div>
 
-  <div class="stat" style="--c:#a78bfa">
+  <div class="stat" style="--c:#ef4444">
     <small>TAILS</small>
     <strong id="TAILS">0</strong>
     <span>Hydra's Tail</span>
@@ -1561,7 +1558,7 @@ body {
     <img class="stat-icon" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/바다의 망령 게임 아이콘.png">
   </div>
 
-  <div class="stat" style="--c:#ff9066">
+  <div class="stat" style="--c:#db2777">
     <small>EREBUS</small>
     <strong id="EREBUS">0</strong>
     <span>Erebus Fruit</span>
@@ -1618,10 +1615,10 @@ body {
 const types = ["FINS", "TAILS", "WRAITHS", "EREBUS"];
 
 const chartColors = {
-  FINS: "#55aaff",
-  TAILS: "#a78bfa",
+  FINS: "#2563eb",
+  TAILS: "#ef4444",
   WRAITHS: "#30d99a",
-  EREBUS: "#ff9066"
+  EREBUS: "#db2777"
 };
 
 let latest = [];
