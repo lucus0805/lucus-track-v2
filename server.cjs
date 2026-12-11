@@ -194,18 +194,37 @@ function trackedAmount(accountList, type) {
   return total;
 }
 
-// Inventory snapshots and signed deltas do not identify acquisition events.
+// Signed inventory changes are not verified acquisition events.
 function dashboardSummary(accountList, now) {
-  return Object.fromEntries(Object.keys(TRACKED).map(type => [
-    type,
-    {
-      total: trackedAmount(accountList, type),
-      hourly: null,
-      hourlyStatus: "unverified",
-      windowStart: now - 3600000,
-      windowEnd: now
+  const types = Object.keys(TRACKED);
+  const start = now - HISTORY_MS;
+  const size = HISTORY_MS / 36;
+  return Object.fromEntries(types.map(type => {
+    const aliases = TRACKED[type].map(normalize);
+    const buckets = Array(36).fill(0);
+    let net = 0;
+    for (const account of accountList) {
+      for (const entry of account.history || []) {
+        const t = Number(entry.time);
+        if (entry.deltaVersion !== 2 || !Number.isFinite(t) || t < start || t > now) continue;
+        for (const [name, amount] of Object.entries({ ...entry.materials, ...entry.fruits })) {
+          const n = normalize(name);
+          if (!n || !aliases.some(a => n.includes(a) || a.includes(n))) continue;
+          const value = Number(amount);
+          if (!Number.isFinite(value)) continue;
+          if (t >= now - 3600000) net += value;
+          buckets[Math.min(35, Math.floor((t - start) / size))] += value;
+        }
+      }
     }
-  ]));
+    let running = 0;
+    return [type, {
+      total: trackedAmount(accountList, type), hourly: null, hourlyStatus: "unverified",
+      windowStart: now - 3600000, windowEnd: now, netHourly: net,
+      chart: [{label: new Date(start).toLocaleTimeString("ko-KR", {timeZone:"Asia/Seoul", hour:"2-digit", minute:"2-digit"}),value:0},
+        ...buckets.map((v,i) => ({label: new Date(start+(i+1)*size).toLocaleTimeString("ko-KR",{timeZone:"Asia/Seoul",hour:"2-digit",minute:"2-digit"}),value:running+=v}))]
+    }];
+  }));
 }
 
 // 계정의 온라인 상태 및 오프라인 경과 시간 계산
@@ -1426,6 +1445,31 @@ body {
     padding-left: 0;
   }
 }
+
+/* Dark gradient visual treatment */
+body {
+  background: radial-gradient(ellipse at 78% 0%, #171c35 0%, transparent 42%),
+              radial-gradient(ellipse at 15% 40%, #171225 0%, transparent 40%),
+              #090a10;
+  background-attachment: fixed;
+  color: #e8ecf5;
+}
+header {border-color:#30374c;}
+.panel {background:linear-gradient(145deg,#171b29,#11131e);border-color:#30364a;border-radius:16px;box-shadow:0 10px 28px #0003;}
+.stat {background:linear-gradient(135deg,#202638,#141722);border-color:#30364a;border-left-color:var(--c);border-radius:15px;box-shadow:0 6px 22px #0003;}
+.stat strong {font-variant-numeric:tabular-nums;}
+.stat span,.desc {color:#a1acc2;}
+.chart {background:linear-gradient(145deg,#141927,#0d101a);border-color:#30374c;border-radius:14px;padding:16px;}
+.chart-head {font-size:12px;color:#b0bad1;}
+.chart-head b {font-size:21px;font-variant-numeric:tabular-nums;}
+.chart canvas {width:100%;height:180px;display:block;margin-top:10px;}
+.chart-note {font-size:11px;color:#a1acc2;}
+.sidebar {background:linear-gradient(180deg,#161a29,#0e1019);border-color:#30364a;}
+.sidebar-menu button:hover {background:#242b40;}
+.sidebar-menu button.active {background:linear-gradient(110deg,#313e65,#242b42);border-color:#53658b;color:#eaf0ff;}
+input {background:#101421;border-color:#30374c;}
+.trade,.account {background:linear-gradient(110deg,#171d2b,#10141f);border-color:#30374c;}
+
 </style>
 </head>
 
@@ -1459,7 +1503,7 @@ body {
       <path d="M3 3v18h18"/>
       <path d="m7 14 4-4 4 4 6-7"/>
     </svg>
-    <span>획득량</span>
+    <span>재고 변동</span>
   </button>
 
   <button data-page="accounts">
@@ -1531,9 +1575,9 @@ body {
 </section>
 
 <section class="panel" id="page-farming">
-  <h2>최근 60분 획득량</h2>
+  <h2>재고 변동 추이</h2>
   <div class="desc">
-    재고 변동만으로 실제 획득량을 확인할 수 없어 미확인으로 표시합니다.
+    최근 6시간 누적 순재고 변동 · 최근 60분 순증감 · 실제 획득량은 미확인
   </div>
   <div class="charts" id="charts"></div>
 </section>
@@ -1578,6 +1622,40 @@ body {
 <script>
 const types = ["FINS", "TAILS", "WRAITHS", "EREBUS"];
 
+const chartColors = {FINS:"#60a5fa",TAILS:"#fb7185",WRAITHS:"#34d399",EREBUS:"#c084fc"};
+let lastSummary = null;
+const signed = n => (n > 0 ? "+" : "") + Number(n).toLocaleString("ko-KR");
+function drawChart(canvas, points, color) {
+  if (!canvas || !points?.length) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  canvas.width = w*dpr; canvas.height = h*dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr,dpr);
+  const left=42,right=12,top=14,bottom=28,pw=w-left-right,ph=h-top-bottom;
+  const lo=Math.min(0,...points.map(p=>p.value)), hi=Math.max(1,...points.map(p=>p.value));
+  const x=i=>left+i*pw/(points.length-1), y=v=>top+(hi-v)*ph/(hi-lo);
+  ctx.font="10px Arial"; ctx.fillStyle="#98a4bc"; ctx.textAlign="right";
+  for(let i=0;i<=4;i++){
+    const v=hi-(hi-lo)*i/4, yy=y(v);
+    ctx.strokeStyle="#232a3b";ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(w-right,yy);ctx.stroke();
+    ctx.fillText(Math.round(v),left-7,yy+3);
+  }
+  const gradient=ctx.createLinearGradient(0,top,0,h-bottom);
+  gradient.addColorStop(0,color+"55");gradient.addColorStop(1,color+"05");
+  ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(x(i),y(p.value)):ctx.moveTo(x(i),y(p.value)));
+  ctx.lineTo(x(points.length-1),y(0));ctx.lineTo(x(0),y(0));ctx.closePath();ctx.fillStyle=gradient;ctx.fill();
+  ctx.beginPath();points.forEach((p,i)=>i?ctx.lineTo(x(i),y(p.value)):ctx.moveTo(x(i),y(p.value)));
+  ctx.strokeStyle=color;ctx.lineWidth=2.4;ctx.lineJoin="round";ctx.lineCap="round";ctx.stroke();
+  ctx.beginPath();ctx.arc(x(points.length-1),y(points.at(-1).value),3.5,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();
+  ctx.fillStyle="#98a4bc";
+  for(const i of [0,Math.floor((points.length-1)/2),points.length-1]){
+    ctx.textAlign=i===0?"left":i===points.length-1?"right":"center";
+    ctx.fillText(points[i].label,x(i),h-7);
+  }
+}
+window.addEventListener("resize",()=>{if(lastSummary)types.forEach(t=>drawChart(document.getElementById("chart-"+t),lastSummary[t].chart,chartColors[t]));});
 let latest = [];
 let selected = new Set();
 let expanded = new Set();
@@ -1985,7 +2063,7 @@ async function update() {
     }
 
     const data = await response.json();
-
+    lastSummary = data.summary;
 
     document.getElementById("connection").textContent =
       "연결됨";
@@ -2015,14 +2093,14 @@ async function update() {
         card.innerHTML =
           '<div class="chart-head">' +
             '<span>' + type + '</span>' +
-            '<b id="' + rateId + '">미확인</b>' +
-          '</div>';
+            '<b id="' + rateId + '">—</b>' +
+          '</div><canvas id="chart-' + type + '" role="img" aria-label="6시간 순재고 변동 그래프"></canvas><div class="chart-note">순증감 · 실제 획득량 미확인</div>';
         document.getElementById("charts").appendChild(card);
         rate = document.getElementById(rateId);
       }
-      rate.textContent = info.hourlyStatus === "verified" && Number.isFinite(info.hourly)
-        ? info.hourly.toLocaleString() + "/h"
-        : "미확인";
+      rate.textContent = Number.isFinite(info.netHourly) ? signed(info.netHourly) + " / 60분" : "—";
+      rate.style.color = chartColors[type];
+      drawChart(document.getElementById("chart-"+type),info.chart,chartColors[type]);
     });
 
     latest = data.accounts;
