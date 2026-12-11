@@ -1365,19 +1365,50 @@ button:hover {
   overflow-y: auto;
 }
 
-.sidebar-brand {
-  font-size: 20px;
-  font-weight: 800;
-  color: #ffffff;
-  padding: 8px 12px;
-  letter-spacing: 2px;
+.sidebar-logo {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px 24px;
 }
 
-.sidebar-subtitle {
+.sidebar-logo-img {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  object-fit: cover;
+  object-position: center 18%;
+  flex-shrink: 0;
+}
+
+.sidebar-logo-text {
+  min-width: 0;
+}
+
+.sidebar-logo-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 800;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.sidebar-logo-subtitle {
   font-size: 10px;
+  font-weight: 600;
   color: #75849b;
-  padding: 0 12px 25px;
-  letter-spacing: 3px;
+  letter-spacing: 1.5px;
+  margin-top: 4px;
+}
+
+.sidebar-logo-dot {
+  width: 6px;
+  height: 6px;
+  background: #30d99a;
+  border-radius: 50%;
+  flex-shrink: 0;
 }
 
 .sidebar-menu {
@@ -1387,8 +1418,11 @@ button:hover {
 }
 
 .sidebar-menu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   width: 100%;
-  padding: 13px 14px;
+  padding: 12px 14px;
   border: 1px solid transparent;
   border-radius: 9px;
   background: transparent;
@@ -1400,15 +1434,21 @@ button:hover {
   transition: 0.2s;
 }
 
+.sidebar-menu button svg {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
 .sidebar-menu button:hover {
   background: #192536;
   color: #ffffff;
 }
 
 .sidebar-menu button.active {
-  background: #1c304b;
-  border-color: #304b70;
-  color: #79b5ff;
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #111722;
 }
 
 body {
@@ -1431,26 +1471,56 @@ body {
 <body>
 
 <aside class="sidebar">
-  <div class="sidebar-brand">LUCUS</div>
-  <div class="sidebar-subtitle">FARM TRACKER</div>
+  <div class="sidebar-logo">
+  <img class="sidebar-logo-img" src="https://raw.githubusercontent.com/lucus0805/lucus-track-v2/main/치나츠.png" alt="Lucus Logo">
+  <div class="sidebar-logo-text">
+    <div class="sidebar-logo-title">
+      Lucus Tracker
+      <span class="sidebar-logo-dot"></span>
+    </div>
+    <div class="sidebar-logo-subtitle">KING LEGACY</div>
+  </div>
+</div>
 
   <nav class="sidebar-menu">
-    <button class="active" data-page="dashboard">
-      ▦　대시보드
-    </button>
+  <button class="active" data-page="dashboard">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="7" height="7" rx="1"/>
+      <rect x="14" y="3" width="7" height="7" rx="1"/>
+      <rect x="3" y="14" width="7" height="7" rx="1"/>
+      <rect x="14" y="14" width="7" height="7" rx="1"/>
+    </svg>
+    <span>대시보드</span>
+  </button>
 
-    <button data-page="farming">
-      📊　채굴량
-    </button>
+  <button data-page="farming">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 3v18h18"/>
+      <path d="m7 14 4-4 4 4 6-7"/>
+    </svg>
+    <span>채굴량</span>
+  </button>
 
-    <button data-page="accounts">
-      👤　계정
-    </button>
+  <button data-page="accounts">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+      <circle cx="9" cy="7" r="4"/>
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+      <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </svg>
+    <span>계정</span>
+  </button>
 
-    <button data-page="trades">
-      ⇄　거래 내역
-    </button>
-  </nav>
+  <button data-page="trades">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m16 3 4 4-4 4"/>
+      <path d="M20 7H4"/>
+      <path d="m8 21-4-4 4-4"/>
+      <path d="M4 17h16"/>
+    </svg>
+    <span>거래 내역</span>
+  </button>
+</nav>
 </aside>
 
 <main>
