@@ -1010,8 +1010,10 @@ input {
   bottom: 14px;
   width: 52px;
   height: 52px;
-  object-fit: contain;
-  border-radius: 6px;
+  object-fit: cover;
+  border-radius: 12px;
+  border: 1px solid rgba(255,255,255,0.15);
+  box-shadow: 0 2px 8px rgba(0,0,0,0.4);
 }
 
 .stat small {
