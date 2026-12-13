@@ -54,7 +54,7 @@ end
 -- Start the updated trade loader directly (no old GitHub loader download).
 
 --[[
-  KL farm hub trade → hop farm. All tradable materials, 8 kinds/trade, trade cooldown only.
+  KL farm hub trade → hop farm. Selected materials, 8 kinds/trade, trade cooldown only.
   loadstring(game:HttpGet("https://no1roblox.com/kl/shop/kl_trade_auto_loader.lua"))()
 ]]
 
@@ -64,8 +64,25 @@ end
 
 local defaults = {
 	Receiver = "kamishi029",
-	Items = {},
-	TradeAll = true,
+	Items = {
+		"Sea King's Fin",
+		"Hydra's Tail",
+		"Sea's Wraith",
+		"Sea King's Blood",
+		"Depth King Shell",
+		"Depth King Tail",
+		"Dragon Fang",
+		"Phoenix's Tear",
+		"Crab Meat",
+		"Severed Kraken",
+		"Depth King Blood",
+		"Kraken's Ink",
+		"Turtle Core",
+		"Depth King Scale",
+		"Depth King Crystal",
+		"Serpent Fin",
+	},
+	TradeAll = false,
 	MaxSlots = 8,
 	TradeCooldown = 12,
 	PutDelay = 0.12,
@@ -74,7 +91,7 @@ local defaults = {
 	-- inventory already holds this many of it (0 = no cap).
 	ReceiverFruitCap = 0,
 	StockUrl = "https://no1roblox.com/kl/api/stock/counts",
-	StockKey = "-xVMMlUwjvTu-QEMTmmXxQsil1Kbqq0HH7_Odfmd9w4",
+	StockKey = "", -- Supply externally only if stock lookup is enabled.
 	Api = {
 		Base = "https://lucus-track-v2.onrender.com",
 		JobId = "",
@@ -92,6 +109,8 @@ local defaults = {
 }
 
 local config = getgenv().TradeConfig
+config.Items = defaults.Items
+config.TradeAll = false
 for key, val in pairs(defaults) do
 	if config[key] == nil then
 		config[key] = val
@@ -179,6 +198,12 @@ local function num(value)
 	return 0
 end
 
+-- Keep material selection local even when the server enables trade_all.
+local allowedMaterials = {}
+for _, name in ipairs(defaults.Items) do
+	allowedMaterials[string.lower(name)] = true
+end
+
 local function skipMaterial(name)
 	local lower = string.lower(tostring(name or ""))
 	if UNTRADABLE[lower] then
@@ -193,15 +218,7 @@ local function skipMaterial(name)
 	if lower:find("lore", 1, true) and lower:find("chronicle", 1, true) then
 		return true
 	end
-	if not config.TradeAll and type(config.Items) == "table" and #config.Items > 0 then
-		for _, allowed in ipairs(config.Items) do
-			if string.lower(tostring(allowed)) == lower then
-				return false
-			end
-		end
-		return true
-	end
-	return false
+	return allowedMaterials[lower] ~= true
 end
 
 local function markUntradable(name)
@@ -645,13 +662,6 @@ local function applyServerConfig(data)
 	end
 	if type(data.receiver) == "string" and data.receiver ~= "" then
 		config.Receiver = data.receiver
-	end
-	if data.trade_all ~= nil then
-		config.TradeAll = data.trade_all == true
-	end
-	if type(data.items) == "table" and #data.items > 0 and data.trade_all ~= true then
-		config.Items = data.items
-		config.TradeAll = false
 	end
 	if data.max_slots then
 		config.MaxSlots = tonumber(data.max_slots) or config.MaxSlots
